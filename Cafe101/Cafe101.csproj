@@ -1,0 +1,115 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>Cafe101</AssemblyName>
+    <RootNamespace>Cafe101</RootNamespace>
+    <Nullable>disable</Nullable>
+    <Platforms>AnyCPU</Platforms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="5.1.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms.DataVisualization" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Resources\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Remove="Resources\aquelle.jpg" />
+    <Content Remove="Resources\avocadotoast.jpg" />
+    <Content Remove="Resources\bananamuffin.jpg" />
+    <Content Remove="Resources\brownie.jpg" />
+    <Content Remove="Resources\caesarsalad.jpg" />
+    <Content Remove="Resources\cappuccino.jpg" />
+    <Content Remove="Resources\cheesecake.jpg" />
+    <Content Remove="Resources\chipsandwitch.jpeg" />
+    <Content Remove="Resources\coke.jpg" />
+    <Content Remove="Resources\coldbrew.jpg" />
+    <Content Remove="Resources\croissant.jpg" />
+    <Content Remove="Resources\eggsbenedict.jpg" />
+    <Content Remove="Resources\flatwhite.jpg" />
+    <Content Remove="Resources\flyingfish.jpeg" />
+    <Content Remove="Resources\fullbreakfast.jpg" />
+    <Content Remove="Resources\fullyloadedfries.jpeg" />
+    <Content Remove="Resources\hotchocolate.jpg" />
+    <Content Remove="Resources\lambslamwich.jpeg" />
+    <Content Remove="Resources\lemontart.jpg" />
+    <Content Remove="Resources\liquifruit.jpg" />
+    <Content Remove="Resources\monster.jpg" />
+    <Content Remove="Resources\orangejuice.jpg" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\aquelle.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\avocadotoast.jpg" />
+    <EmbeddedResource Include="Resources\bananamuffin.jpg" />
+    <EmbeddedResource Include="Resources\brownie.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\caesarsalad.jpg" />
+    <EmbeddedResource Include="Resources\cappuccino.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\cheesecake.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\chipsandwitch.jpeg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\coke.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\coldbrew.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\croissant.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\eggsbenedict.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\flatwhite.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\flyingfish.jpeg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\fullbreakfast.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\fullyloadedfries.jpeg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\hotchocolate.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\lambslamwich.jpeg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\lemontart.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\liquifruit.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\monster.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\orangejuice.jpg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </EmbeddedResource>
+  </ItemGroup>
+
+</Project>
