@@ -399,14 +399,110 @@ namespace Cafe101
 
         public static void AddOrderItem(int orderId, int itemId, string itemName, int qty, decimal unitPrice)
         {
+            // Deduct stock first; refuse the line if there isn't enough (was silently ignored before)
+            if (ExecuteNonQuery(
+                "UPDATE MenuItems SET StockQty=StockQty-@q WHERE ItemID=@id AND StockQty>=@q",
+                new SqlParameter("@q", qty), new SqlParameter("@id", itemId)) == 0)
+                throw new InvalidOperationException("Not enough stock for '" + itemName + "'.");
             ExecuteNonQuery(
                 "INSERT INTO OrderItems (OrderID,ItemID,ItemName,Quantity,UnitPrice) VALUES (@oid,@iid,@nm,@qty,@up)",
                 new SqlParameter("@oid", orderId), new SqlParameter("@iid", itemId),
                 new SqlParameter("@nm",  itemName), new SqlParameter("@qty", qty),
                 new SqlParameter("@up",  unitPrice));
-            ExecuteNonQuery(
-                "UPDATE MenuItems SET StockQty=StockQty-@q WHERE ItemID=@id AND StockQty>=@q",
-                new SqlParameter("@q", qty), new SqlParameter("@id", itemId));
+        }
+
+        // ── STOCK-SAFE ORDER PLACEMENT ───────────────────────────
+        public class OrderLine
+        {
+            public int     ItemID;
+            public string  Name;
+            public int     Quantity;
+            public decimal UnitPrice;
+        }
+
+        /// <summary>Current stock for one menu item (0 if the item no longer exists).</summary>
+        public static int GetStockQty(int itemId)
+        {
+            object o = ExecuteScalar("SELECT StockQty FROM MenuItems WHERE ItemID=@id",
+                new SqlParameter("@id", itemId));
+            return (o == null || o == DBNull.Value) ? 0 : Convert.ToInt32(o);
+        }
+
+        /// <summary>
+        /// Creates the order, its items and deducts stock in ONE transaction.
+        /// If any item does not have enough stock, nothing is saved and an
+        /// InvalidOperationException is thrown.
+        /// </summary>
+        public static int CreateOrderWithItems(string customerName, int cashierId, string orderType,
+            string paymentMethod, decimal subtotal, decimal vat, decimal total, string notes,
+            System.Collections.Generic.IEnumerable<OrderLine> lines)
+        {
+            using (var conn = GetConnection())
+            {
+                conn.Open();
+                using (var tx = conn.BeginTransaction())
+                {
+                    try
+                    {
+                        // 1) Deduct stock first — only succeeds when enough is available
+                        foreach (var l in lines)
+                        {
+                            using (var cmd = new SqlCommand(
+                                "UPDATE MenuItems SET StockQty=StockQty-@q WHERE ItemID=@id AND StockQty>=@q",
+                                conn, tx))
+                            {
+                                cmd.Parameters.Add(new SqlParameter("@q",  l.Quantity));
+                                cmd.Parameters.Add(new SqlParameter("@id", l.ItemID));
+                                if (cmd.ExecuteNonQuery() == 0)
+                                    throw new InvalidOperationException("Not enough stock for '" + l.Name + "'.");
+                            }
+                        }
+
+                        // 2) Order header
+                        int orderId;
+                        using (var cmd = new SqlCommand(
+                            "INSERT INTO Orders (CustomerName,CashierID,TableNumber,OrderType,PaymentMethod," +
+                            "PaymentStatus,Subtotal,VAT,TotalAmount,Notes,Status) " +
+                            "OUTPUT INSERTED.OrderID " +
+                            "VALUES (@cn,@cid,NULL,@ot,@pm,'Paid',@sub,@vat,@tot,@nt,'Pending')", conn, tx))
+                        {
+                            cmd.Parameters.Add(new SqlParameter("@cn",  customerName));
+                            cmd.Parameters.Add(new SqlParameter("@cid", cashierId));
+                            cmd.Parameters.Add(new SqlParameter("@ot",  orderType));
+                            cmd.Parameters.Add(new SqlParameter("@pm",  (object)paymentMethod ?? DBNull.Value));
+                            cmd.Parameters.Add(new SqlParameter("@sub", subtotal));
+                            cmd.Parameters.Add(new SqlParameter("@vat", vat));
+                            cmd.Parameters.Add(new SqlParameter("@tot", total));
+                            cmd.Parameters.Add(new SqlParameter("@nt",  (object)notes ?? DBNull.Value));
+                            orderId = Convert.ToInt32(cmd.ExecuteScalar());
+                        }
+
+                        // 3) Order lines
+                        foreach (var l in lines)
+                        {
+                            using (var cmd = new SqlCommand(
+                                "INSERT INTO OrderItems (OrderID,ItemID,ItemName,Quantity,UnitPrice) " +
+                                "VALUES (@oid,@iid,@nm,@qty,@up)", conn, tx))
+                            {
+                                cmd.Parameters.Add(new SqlParameter("@oid", orderId));
+                                cmd.Parameters.Add(new SqlParameter("@iid", l.ItemID));
+                                cmd.Parameters.Add(new SqlParameter("@nm",  l.Name));
+                                cmd.Parameters.Add(new SqlParameter("@qty", l.Quantity));
+                                cmd.Parameters.Add(new SqlParameter("@up",  l.UnitPrice));
+                                cmd.ExecuteNonQuery();
+                            }
+                        }
+
+                        tx.Commit();
+                        return orderId;
+                    }
+                    catch
+                    {
+                        try { tx.Rollback(); } catch { }
+                        throw;
+                    }
+                }
+            }
         }
 
         public static void UpdateOrderStatus(int orderId, string status) =>
