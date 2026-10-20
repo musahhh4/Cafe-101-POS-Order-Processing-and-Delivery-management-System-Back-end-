@@ -2,29 +2,44 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.IO;
 using System.Windows.Forms;
 
 namespace Cafe101
 {
+    // ════════════════════════════════════════════════════════════════
+    //  Login — split layout (image left, sign-in card right)
+    //
+    //  SIDE IMAGE: add  login_side.jpg  to the Resources folder
+    //  (Copy to Output Directory = Copy if newer). If it isn't there,
+    //  register_side.jpg is used, and if that is missing too a brown
+    //  gradient is shown.
+    //
+    //  Uses the controls defined in Form2.cs (BufferedPanel, UnderlineText,
+    //  RoundButton, Theme, Gfx), so both screens look the same.
+    //
+    //  LOGIN RULES
+    //  Cashier, HeadChef, Manager and Owner can sign in.
+    //  Customers (and any unknown role) are rejected.
+    // ════════════════════════════════════════════════════════════════
     public partial class Form1 : Form
     {
-        // ── Brand palette ────────────────────────────────────────
-        static readonly Color C_DarkBg   = Color.FromArgb(18, 11, 5);
-        static readonly Color C_DarkMid  = Color.FromArgb(38, 22, 10);
-        static readonly Color C_Brown    = Color.FromArgb(88, 48, 26);
-        static readonly Color C_BrownHov = Color.FromArgb(112, 64, 36);
-        static readonly Color C_Gold     = Color.FromArgb(196, 154, 82);
-        static readonly Color C_GoldPale = Color.FromArgb(220, 185, 120);
-        static readonly Color C_Cream    = Color.FromArgb(244, 237, 226);
-        static readonly Color C_CreamDk  = Color.FromArgb(232, 220, 202);
-        static readonly Color C_Text     = Color.FromArgb(62, 40, 22);
-        static readonly Color C_Sub      = Color.FromArgb(148, 118, 88);
-        static readonly Color C_Border   = Color.FromArgb(212, 198, 178);
-        static readonly Color C_FieldBg  = Color.FromArgb(251, 248, 244);
+        static readonly Color C_Gold = Color.FromArgb(196, 154, 82);
 
-        TextBox  _txtEmail, _txtPass;
-        Button   _btnLogin;
-        Label    _lblError;
+        // ── Layout ──
+        const int CardW = 480;
+        const int CardPad = 40;
+        const int InnerW = CardW - 2 * CardPad;   // 400
+        const int InputH = 34;
+
+        readonly Font _inputFont = new Font("Segoe UI", 10.5f);
+
+        BufferedPanel _side, _right, _card;
+        Image _sideImage;
+
+        UnderlineText _txtEmail, _txtPass;
+        RoundButton _btnLogin, _btnReg;
+        Label _lblError;
         CheckBox _chkRemember;
 
         public Form1()
@@ -36,597 +51,345 @@ namespace Cafe101
         // ═══════════════════════════════════════════════════════════
         void BuildUI()
         {
-            Text            = "Café 101 — Login";
-            Size            = new Size(1280, 800);
-            MinimumSize     = new Size(960, 640);
-            StartPosition   = FormStartPosition.CenterScreen;
+            Text = "Café 101 — Login";
+            Size = new Size(1280, 800);
+            MinimumSize = new Size(960, 640);
+            StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.Sizable;
-            BackColor       = C_DarkBg;
-            DoubleBuffered  = true;
+            BackColor = Theme.FieldBack;
+            DoubleBuffered = true;
 
-            var split = new TableLayoutPanel {
-                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
-                BackColor = Color.Transparent
-            };
-            split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38f));
-            split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 62f));
-            Controls.Add(split);
+            _sideImage = LoadSideImage();
 
-            split.Controls.Add(BuildLeftPanel(), 0, 0);
-            split.Controls.Add(BuildRightPanel(), 1, 0);
+            _side = new BufferedPanel { BackColor = Theme.BrownDark };
+            _side.Paint += PaintSide;
+            Controls.Add(_side);
+
+            _right = new BufferedPanel { BackColor = Theme.FieldBack };
+            Controls.Add(_right);
+
+            BuildCard();
+
+            ClientSizeChanged += (s, e) => LayoutPanels();
+            Shown += (s, e) => LayoutPanels();
+            LayoutPanels();
         }
 
-        // ═══════════════════════════════════════════════════════════
-        //  LEFT  – Branding
-        // ═══════════════════════════════════════════════════════════
-        Panel BuildLeftPanel()
+        void LayoutPanels()
         {
-            var pnl = new DoubleBufferedPanel { Dock = DockStyle.Fill };
-            pnl.Paint += PaintLeft;
+            int w = ClientSize.Width, h = ClientSize.Height;
+            if (w <= 0 || h <= 0) return;
 
-            // ── Centralised content host ─────────────────────────
-            var host = new Panel {
-                BackColor = Color.Transparent,
-                Anchor    = AnchorStyles.None   // we'll position it manually
-            };
+            int sideW = Math.Max(380, (int)(w * 0.44));
+            _side.SetBounds(0, 0, sideW, h);
+            _right.SetBounds(sideW, 0, w - sideW, h);
 
-            // Cup icon  (drawn, not emoji, to avoid font-render artefacts)
-            var picCup = new PictureBox {
-                Size = new Size(100, 100),
-                BackColor = Color.Transparent
-            };
-            picCup.Paint += (s, e) => DrawCupIcon(e.Graphics, picCup.ClientRectangle);
-            host.Controls.Add(picCup);
+            _card.Location = new Point(
+                Math.Max(0, (_right.Width - _card.Width) / 2),
+                Math.Max(12, (_right.Height - _card.Height) / 2));
+            _side.Invalidate();
+        }
 
-            // Café 101
-            var lblBrand = MakeLabel("CAFÉ 101", new Font("Segoe UI", 36f, FontStyle.Bold),
-                                     Color.White, ContentAlignment.MiddleCenter);
-            host.Controls.Add(lblBrand);
-
-            // Sub-heading
-            var lblSub = MakeLabel("ORDER & DELIVERY MANAGEMENT SYSTEM",
-                                   new Font("Segoe UI", 8.5f, FontStyle.Bold | FontStyle.Regular),
-                                   C_Gold, ContentAlignment.MiddleCenter);
-            host.Controls.Add(lblSub);
-
-            // Gold rule
-            var rule = new Panel { Height = 1, BackColor = Color.FromArgb(90, C_Gold) };
-            host.Controls.Add(rule);
-
-            // Quote
-            var lblQuote = MakeLabel(
-                "\u201cWhere Technology Meets Taste \u2014\nSmarter Ordering, Faster Service.\u201d",
-                new Font("Segoe UI", 10.5f, FontStyle.Italic),
-                Color.FromArgb(195, 168, 128), ContentAlignment.MiddleCenter);
-            host.Controls.Add(lblQuote);
-
-            // Feature rows
-            var features = new (string glyph, string title, string desc)[] {
-                ("\uD83D\uDECE", "Smart Ordering",    "Fast, simple and convenient ordering experience."),
-                ("\uD83D\uDE9A", "Reliable Delivery",  "Real-time tracking from kitchen to your door."),
-                ("\uD83D\uDEE1", "Secure Payments",    "Multiple secure payment options for peace of mind."),
-                ("\uD83D\uDCCA", "Powerful Insights",  "Reports and analytics to grow your business."),
-            };
-
-            var featRows = new Panel[features.Length];
-            for (int i = 0; i < features.Length; i++)
-                featRows[i] = BuildFeatureRow(features[i].glyph, features[i].title, features[i].desc);
-
-            foreach (var r in featRows) host.Controls.Add(r);
-            pnl.Controls.Add(host);
-
-            // ── UKZN footer ──────────────────────────────────────
-            var footer = new DoubleBufferedPanel {
-                Dock      = DockStyle.Bottom,
-                Height    = 56,
-                BackColor = Color.FromArgb(24, 14, 6)
-            };
-            footer.Paint += (s, e) => {
-                using (var p = new Pen(Color.FromArgb(50, C_Gold)))
-                    e.Graphics.DrawLine(p, 0, 0, footer.Width, 0);
-            };
-
-            var lGrad = new Label {
-                Text      = "🎓  Proudly on UKZN Westville Campus",
-                Font      = new Font("Segoe UI", 9f, FontStyle.Bold),
-                ForeColor = C_Gold,
-                AutoSize  = true,
-                Location  = new Point(16, 8)
-            };
-            var lSub = new Label {
-                Text      = "Serving students & staff with excellence.",
-                Font      = new Font("Segoe UI", 8.5f),
-                ForeColor = C_Sub,
-                AutoSize  = true,
-                Location  = new Point(16, 30)
-            };
-            var lDate = new Label {
-                Text      = $"📅  {DateTime.Now:dddd, dd MMMM yyyy}",
-                Font      = new Font("Segoe UI", 8.5f),
-                ForeColor = C_Sub,
-                AutoSize  = true,
-                Anchor    = AnchorStyles.Right | AnchorStyles.Top
-            };
-            footer.Controls.AddRange(new Control[] { lGrad, lSub, lDate });
-            footer.Resize += (s, e) => lDate.Location = new Point(footer.Width - lDate.Width - 16, 22);
-            pnl.Controls.Add(footer);
-
-            // ── Responsive layout ────────────────────────────────
-            Action layout = () => {
-                int pw  = pnl.Width;
-                int ph  = pnl.Height - footer.Height;
-                int pad = 32;
-                int cw  = Math.Min(pw - pad * 2, 460);
-                int x0  = (pw - cw) / 2;
-
-                // size host
-                host.Width = cw;
-
-                // stack controls inside host
-                int hy = 0;
-
-                picCup.Width  = 88; picCup.Height = 88;
-                picCup.Location = new Point((cw - picCup.Width) / 2, hy); hy += picCup.Height + 6;
-
-                lblBrand.Width = cw; lblBrand.Height = 52;
-                lblBrand.Location = new Point(0, hy); hy += 48;
-
-                lblSub.Width = cw; lblSub.Height = 24;
-                lblSub.Location = new Point(0, hy); hy += 28;
-
-                rule.Width = Math.Min(240, cw);
-                rule.Location = new Point((cw - rule.Width) / 2, hy); hy += 14;
-
-                lblQuote.Width = cw; lblQuote.Height = 46;
-                lblQuote.Location = new Point(0, hy); hy += 52;
-
-                foreach (var r in featRows) {
-                    r.Width    = cw;
-                    r.Location = new Point(0, hy);
-                    // Fix: ensure inner labels fill the row correctly
-                    foreach (Control c in r.Controls) {
-                        if (c is Label lbl && !lbl.AutoSize)
-                            lbl.Width = cw - 64;
+        static Image LoadSideImage()
+        {
+            try
+            {
+                string[] names = {
+                    "login_side.jpg", "login_side.jpeg", "login_side.png",
+                    "register_side.jpg", "register_side.jpeg", "register_side.png"
+                };
+                foreach (string n in names)
+                {
+                    string p = Path.Combine(Application.StartupPath, "Resources", n);
+                    if (File.Exists(p))
+                    {
+                        using (var tmp = Image.FromFile(p))
+                            return new Bitmap(tmp);        // copy, so the file isn't locked
                     }
-                    hy += r.Height + 6;
                 }
-
-                host.Height   = hy;
-                host.Location = new Point(x0, Math.Max(pad, (ph - hy) / 2));
-            };
-
-            pnl.Resize += (s, e) => layout();
-            pnl.VisibleChanged += (s, e) => { if (pnl.Visible) layout(); };
-            Shown += (s, e) => layout();
-            return pnl;
+            }
+            catch { /* fall back to the gradient */ }
+            return null;
         }
 
-        Panel BuildFeatureRow(string emoji, string title, string desc)
+        // ═══════════════════════════════════════════════════════════
+        //  LEFT – photo + overlay + welcome text
+        // ═══════════════════════════════════════════════════════════
+        void PaintSide(object sender, PaintEventArgs e)
         {
-            var row = new DoubleBufferedPanel {
-                Height    = 56,
-                BackColor = Color.FromArgb(32, 20, 8)
+            var g = e.Graphics;
+            var r = ((Control)sender).ClientRectangle;
+            if (r.Width < 2 || r.Height < 2) return;
+
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+
+            if (_sideImage != null)
+            {
+                float scale = Math.Max((float)r.Width / _sideImage.Width, (float)r.Height / _sideImage.Height);
+                float w = _sideImage.Width * scale, h = _sideImage.Height * scale;
+                g.DrawImage(_sideImage, (r.Width - w) / 2f, (r.Height - h) / 2f, w, h);
+            }
+            else
+            {
+                using (var br = new LinearGradientBrush(r, Theme.BrownDark, Theme.Brown, 60f))
+                    g.FillRectangle(br, r);
+            }
+
+            using (var ov = new LinearGradientBrush(r, Color.FromArgb(40, Theme.BrownDark),
+                                                        Color.FromArgb(215, Theme.BrownDark), 90f))
+                g.FillRectangle(ov, r);
+
+            int x = 56;
+
+            // Brand
+            using (var f = new Font("Segoe UI", 15f, FontStyle.Bold))
+                g.DrawString("☕  CAFÉ 101", f, Brushes.White, x, 44);
+            using (var f = new Font("Segoe UI", 8.5f, FontStyle.Bold))
+            using (var b = new SolidBrush(C_Gold))
+                g.DrawString("ORDER & DELIVERY MANAGEMENT SYSTEM", f, b, x, 76);
+
+            // Headline
+            int baseY = (int)(r.Height * 0.50);
+            using (var f = new Font("Segoe UI", 10f))
+                g.DrawString("Where technology meets taste", f, Brushes.White, x, baseY);
+            using (var f = new Font("Segoe UI", 27f))
+                g.DrawString("Smarter ordering,\nfaster service.", f, Brushes.White,
+                    new RectangleF(x, baseY + 28, r.Width - x * 2, 130));
+
+            // Footer
+            using (var f = new Font("Segoe UI", 9f, FontStyle.Bold))
+            using (var b = new SolidBrush(C_Gold))
+                g.DrawString("Proudly on UKZN Westville Campus", f, b, x, r.Height - 78);
+            using (var f = new Font("Segoe UI", 8.5f))
+            using (var b = new SolidBrush(Color.FromArgb(210, Color.White)))
+            {
+                g.DrawString("Serving students & staff with excellence.", f, b, x, r.Height - 56);
+                g.DrawString(DateTime.Now.ToString("dddd, dd MMMM yyyy"), f, b, x, r.Height - 36);
+            }
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        //  RIGHT – sign-in card
+        // ═══════════════════════════════════════════════════════════
+        void AddLabel(string text, int x, int y)
+        {
+            _card.Controls.Add(new Label
+            {
+                Text = text,
+                Location = new Point(x, y),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = Theme.LabelText,
+                BackColor = Color.White
+            });
+        }
+
+        UnderlineText AddText(string label, int x, int y, int width, bool password = false)
+        {
+            AddLabel(label, x, y);
+            var t = new UnderlineText(password, _inputFont)
+            {
+                Location = new Point(x, y + 22),
+                Size = new Size(width, InputH)
             };
-            row.Paint += (s, e) => {
+            _card.Controls.Add(t);
+            return t;
+        }
+
+        void BuildCard()
+        {
+            _card = new BufferedPanel { BackColor = Theme.FieldBack };
+            _card.Paint += (s, e) =>
+            {
                 var g = e.Graphics;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var p = new Pen(Color.FromArgb(45, C_Gold), 1f))
-                    g.DrawRectangle(p, 0, 0, row.Width - 1, row.Height - 1);
-                // Left gold accent bar
-                using (var br = new SolidBrush(Color.FromArgb(160, C_Gold)))
-                    g.FillRectangle(br, 0, 0, 3, row.Height);
-            };
-
-            var lIcon = new Label {
-                Text      = emoji,
-                Font      = new Font("Segoe UI Emoji", 20f),
-                ForeColor = C_Gold,
-                Location  = new Point(14, 14),
-                AutoSize  = true,
-                BackColor = Color.Transparent
-            };
-            var lTitle = new Label {
-                Text      = title,
-                Font      = new Font("Segoe UI", 10f, FontStyle.Bold),
-                ForeColor = Color.White,
-                Location  = new Point(58, 10),
-                AutoSize  = true,  
-                BackColor = Color.Transparent
-            };
-            var lDesc = new Label {
-                Text      = desc,
-                Font      = new Font("Segoe UI", 8.5f),
-                ForeColor = C_Sub,
-                Location  = new Point(58, 30),
-                Size      = new Size(360, 20),
-                BackColor = Color.Transparent
-            };
-            row.Controls.AddRange(new Control[] { lIcon, lTitle, lDesc });
-            return row;
-        }
-
-        void PaintLeft(object sender, PaintEventArgs e)
-        {
-            var pnl = (Panel)sender;
-            var g   = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-
-            // Rich dark gradient
-            using (var br = new LinearGradientBrush(
-                new Point(0, 0), new Point(pnl.Width, pnl.Height),
-                Color.FromArgb(12, 7, 3), Color.FromArgb(52, 32, 12)))
-                g.FillRectangle(br, pnl.ClientRectangle);
-
-            // Subtle radial glow using a safe GraphicsPath-based PathGradientBrush
-            try {
-                var glowRect = new RectangleF(
-                    pnl.Width * 0.05f, pnl.Height * 0.1f,
-                    pnl.Width * 0.9f,  pnl.Height * 0.7f);
-                using (var gp = new System.Drawing.Drawing2D.GraphicsPath()) {
-                    gp.AddEllipse(glowRect);
-                    using (var pg = new PathGradientBrush(gp)) {
-                        pg.CenterColor    = Color.FromArgb(30, C_Gold);
-                        pg.SurroundColors = new[] { Color.FromArgb(0, C_Gold) };
-                        g.FillEllipse(pg, glowRect);
-                    }
+                using (var path = Gfx.Rounded(new Rectangle(0, 0, _card.Width - 1, _card.Height - 1), 22))
+                {
+                    g.FillPath(Brushes.White, path);
+                    using (var pen = new Pen(Color.FromArgb(120, Color.Silver)))
+                        g.DrawPath(pen, path);
                 }
-            } catch { /* skip glow if GDI+ unavailable */ }
-
-            // Gold wavy accent on right edge
-            using (var pen = new Pen(Color.FromArgb(70, C_Gold), 2.5f)) {
-                var pts = new PointF[] {
-                    new PointF(pnl.Width - 3,  0),
-                    new PointF(pnl.Width - 18, pnl.Height * 0.25f),
-                    new PointF(pnl.Width - 6,  pnl.Height * 0.55f),
-                    new PointF(pnl.Width - 20, pnl.Height * 0.8f),
-                    new PointF(pnl.Width - 3,  pnl.Height)
-                };
-                g.DrawCurve(pen, pts, 0.5f);
-            }
-        }
-
-        void DrawCupIcon(Graphics g, Rectangle r)
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            // Saucer
-            using (var br = new SolidBrush(Color.FromArgb(60, C_Gold)))
-                g.FillEllipse(br, r.X + 8, r.Bottom - 22, r.Width - 16, 14);
-            using (var p = new Pen(C_Gold, 2f))
-                g.DrawEllipse(p, r.X + 8, r.Bottom - 22, r.Width - 16, 14);
-
-            // Cup body
-            var cupRect = new Rectangle(r.X + 14, r.Y + 12, r.Width - 28, r.Height - 30);
-            using (var br = new LinearGradientBrush(cupRect,
-                Color.FromArgb(80, C_Gold), Color.FromArgb(40, C_Brown), 135f))
-                g.FillEllipse(br, cupRect);
-            using (var p = new Pen(C_Gold, 2f))
-                g.DrawEllipse(p, cupRect);
-
-            // Handle
-            var handleR = new Rectangle(r.Right - 26, r.Y + 24, 18, 26);
-            using (var p = new Pen(C_Gold, 2.5f))
-                g.DrawArc(p, handleR, -60, 180);
-
-            // Steam lines
-            using (var p = new Pen(Color.FromArgb(130, C_Gold), 1.8f)) {
-                p.DashStyle = DashStyle.Solid;
-                g.DrawCurve(p, new[] {
-                    new PointF(r.X + r.Width * 0.38f, r.Y + 8),
-                    new PointF(r.X + r.Width * 0.33f, r.Y + 3),
-                    new PointF(r.X + r.Width * 0.38f, r.Y - 2)
-                });
-                g.DrawCurve(p, new[] {
-                    new PointF(r.X + r.Width * 0.55f, r.Y + 6),
-                    new PointF(r.X + r.Width * 0.50f, r.Y + 1),
-                    new PointF(r.X + r.Width * 0.55f, r.Y - 4)
-                });
-            }
-
-            // Coffee bean dot inside cup
-            using (var br = new SolidBrush(C_Gold))
-                g.FillEllipse(br, r.X + r.Width / 2 - 5, r.Y + r.Height / 2 - 2, 10, 8);
-        }
-
-        // ═══════════════════════════════════════════════════════════
-        //  RIGHT  – Login
-        // ═══════════════════════════════════════════════════════════
-        Panel BuildRightPanel()
-        {
-            var pnl = new DoubleBufferedPanel { Dock = DockStyle.Fill };
-            pnl.Paint += (s, e) => {
-                using (var br = new LinearGradientBrush(
-                    new Point(0, 0), new Point(0, pnl.Height),
-                    C_Cream, C_CreamDk))
-                    e.Graphics.FillRectangle(br, pnl.ClientRectangle);
             };
+            _right.Controls.Add(_card);
 
-            // ── Card ─────────────────────────────────────────────
-            var card = new DoubleBufferedPanel {
+            // Title
+            _card.Controls.Add(new Label
+            {
+                Text = "Welcome Back!",
+                Font = new Font("Segoe UI", 22f, FontStyle.Bold),
+                ForeColor = Theme.BrownDark,
                 BackColor = Color.White,
-                Size      = new Size(400, 10)   // height set later
-            };
-            card.Paint += (s, e) => {
-                var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
-                // Card shadow (fake via border)
-                using (var p = new Pen(C_Border, 1f))
-                    g.DrawRectangle(p, 0, 0, card.Width - 1, card.Height - 1);
-            };
-            pnl.Controls.Add(card);
+                AutoSize = false,
+                Size = new Size(CardW, 44),
+                Location = new Point(0, 32),
+                TextAlign = ContentAlignment.MiddleCenter
+            });
+            _card.Controls.Add(new Label
+            {
+                Text = "Sign in to continue to Café 101 POS",
+                Font = new Font("Segoe UI", 9.5f),
+                ForeColor = Theme.LabelText,
+                BackColor = Color.White,
+                AutoSize = false,
+                Size = new Size(CardW, 22),
+                Location = new Point(0, 78),
+                TextAlign = ContentAlignment.MiddleCenter
+            });
 
-            // Bean circle on top of card (sits on pnlRight so it can overflow)
-            var bean = new DoubleBufferedPanel {
-                Size      = new Size(64, 64),
-                BackColor = Color.Transparent
+            int y = 128;
+
+            // Email
+            _txtEmail = AddText("Email Address:", CardPad, y, InnerW);
+            y += 70;
+
+            // Password + show/hide eye
+            _txtPass = AddText("Password:", CardPad, y, InnerW, password: true);
+            _txtPass.RightInset = 34;
+            var eye = new EyeToggle { Location = new Point(InnerW - 30, 5) };
+            eye.Click += (s, e) => { _txtPass.SetRevealed(eye.Revealed); _txtPass.Box.Focus(); };
+            _txtPass.Controls.Add(eye);
+            y += 70;
+
+            // Remember me + Forgot password
+            _chkRemember = new CheckBox
+            {
+                Text = "Remember me",
+                Font = new Font("Segoe UI", 9.5f),
+                ForeColor = Theme.LabelText,
+                BackColor = Color.White,
+                Location = new Point(CardPad, y),
+                AutoSize = true,
+                Cursor = Cursors.Hand
             };
-            bean.Paint += (s, e) => {
-                var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var br = new SolidBrush(C_Brown))
-                    g.FillEllipse(br, 0, 0, 63, 63);
-                using (var shadow = new Pen(Color.FromArgb(40, 0, 0, 0), 2f))
-                    g.DrawEllipse(shadow, 1, 1, 62, 62);
-                DrawCupIcon(g, new Rectangle(10, 10, 44, 44));
+            _card.Controls.Add(_chkRemember);
+
+            var lnkForgot = new LinkLabel
+            {
+                Text = "Forgot password?",
+                Font = new Font("Segoe UI", 9.5f),
+                LinkColor = Theme.Brown,
+                ActiveLinkColor = Theme.BrownDark,
+                VisitedLinkColor = Theme.Brown,
+                BackColor = Color.White,
+                AutoSize = true,
+                Cursor = Cursors.Hand
             };
-            pnl.Controls.Add(bean);
-            bean.BringToFront();
-
-            // ── Card content ─────────────────────────────────────
-            int pad = 36; int fw = 400 - pad * 2;
-            int cy  = 50;
-
-            // Welcome
-            AddToCard(card, new Label {
-                Text      = "Welcome Back!  \uD83D\uDC4B",
-                Font      = new Font("Segoe UI", 22f, FontStyle.Bold),
-                ForeColor = C_Text,
-                AutoSize  = true,
-                Location  = new Point(pad, cy)
-            }); cy += 40;
-
-            AddToCard(card, new Label {
-                Text      = "Sign in to continue to Café 101 POS",
-                Font      = new Font("Segoe UI", 10f),
-                ForeColor = C_Sub,
-                AutoSize  = true,
-                Location  = new Point(pad, cy)
-            }); cy += 28;
-
-            // Divider line
-            AddToCard(card, new Panel {
-                Location  = new Point(pad, cy),
-                Size      = new Size(fw, 1),
-                BackColor = C_Border
-            }); cy += 20;
-
-            // Email field
-            _txtEmail = new TextBox {
-                Font        = new Font("Segoe UI", 11f),
-                BorderStyle = BorderStyle.None,
-                BackColor   = C_FieldBg
-            };
-            AddToCard(card, MakeInputPanel("✉", _txtEmail, "Email address", false, pad, cy, fw)); cy += 56;
-
-            // Password field
-            _txtPass = new TextBox {
-                Font         = new Font("Segoe UI", 11f),
-                BorderStyle  = BorderStyle.None,
-                BackColor    = C_FieldBg,
-                PasswordChar = '●'
-            };
-            var passPanel = MakeInputPanel("🔒", _txtPass, "Password", true, pad, cy, fw);
-            // Eye button inside the pass panel
-            var btnEye = new Button {
-                Text      = "👁",
-                Size      = new Size(38, 38),
-                Location  = new Point(fw - 40, 5),
-                BackColor = C_FieldBg,
-                FlatStyle = FlatStyle.Flat,
-                Font      = new Font("Segoe UI", 12f),
-                Cursor    = Cursors.Hand,
-                ForeColor = C_Sub,
-                TabStop   = false
-            };
-            btnEye.FlatAppearance.BorderSize = 0;
-            btnEye.Click += (s, e) => _txtPass.PasswordChar = _txtPass.PasswordChar == '●' ? '\0' : '●';
-            passPanel.Controls.Add(btnEye);
-            AddToCard(card, passPanel); cy += 56;
-
-            // Remember + Forgot
-            _chkRemember = new CheckBox {
-                Text      = "Remember me",
-                Font      = new Font("Segoe UI", 9.5f),
-                ForeColor = C_Sub,
-                Location  = new Point(pad, cy),
-                AutoSize  = true,
-                Cursor    = Cursors.Hand
-            };
-            AddToCard(card, _chkRemember);
-
-            var lnkForgot = new LinkLabel {
-                Text      = "Forgot password?",
-                Font      = new Font("Segoe UI", 9.5f),
-                LinkColor = C_Brown,
-                AutoSize  = true,
-                Cursor    = Cursors.Hand
-            };
-            lnkForgot.Location = new Point(pad + fw - lnkForgot.PreferredWidth, cy + 2);
+            lnkForgot.Location = new Point(CardPad + InnerW - lnkForgot.PreferredWidth, y + 2);
             lnkForgot.LinkClicked += (s, e) => new ResetPassword().ShowDialog();
-            AddToCard(card, lnkForgot);
-            cy += 34;
+            _card.Controls.Add(lnkForgot);
+            y += 36;
 
-            // Error label (hidden)
-            _lblError = new Label {
-                Location  = new Point(pad, cy),
-                Size      = new Size(fw, 28),
-                Font      = new Font("Segoe UI", 9f, FontStyle.Bold),
+            // Error label (hidden until needed)
+            _lblError = new Label
+            {
+                Location = new Point(CardPad, y),
+                Size = new Size(InnerW, 30),
+                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(185, 40, 40),
                 BackColor = Color.FromArgb(255, 235, 235),
                 TextAlign = ContentAlignment.MiddleLeft,
-                Padding   = new Padding(10, 0, 0, 0),
-                Visible   = false
+                Padding = new Padding(10, 0, 0, 0),
+                Visible = false
             };
-            AddToCard(card, _lblError); cy += 34;
+            _card.Controls.Add(_lblError);
+            y += 40;
 
-            // Sign In button
-            _btnLogin = new Button {
-                Text      = "→   Sign In",
-                Location  = new Point(pad, cy),
-                Size      = new Size(fw, 50),
-                BackColor = C_Brown,
+            // Sign In
+            _btnLogin = new RoundButton
+            {
+                Text = "→   Sign In",
+                Location = new Point(CardPad, y),
+                Size = new Size(InnerW, 48),
+                NormalColor = Theme.Brown,
+                HoverColor = Theme.BrownDark,
                 ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font      = new Font("Segoe UI", 13f, FontStyle.Bold),
-                Cursor    = Cursors.Hand
+                BackColor = Color.White,
+                Font = new Font("Segoe UI", 12f, FontStyle.Bold)
             };
-            _btnLogin.FlatAppearance.BorderSize = 0;
-            _btnLogin.Click      += BtnLogin_Click;
-            _btnLogin.MouseEnter += (s, e) => _btnLogin.BackColor = C_BrownHov;
-            _btnLogin.MouseLeave += (s, e) => _btnLogin.BackColor = C_Brown;
-            AddToCard(card, _btnLogin); cy += 58;
+            _btnLogin.Click += BtnLogin_Click;
+            _card.Controls.Add(_btnLogin);
+            y += 48 + 18;
 
             // "or" divider
-            var orPanel = new Panel { Location = new Point(pad, cy), Size = new Size(fw, 22), BackColor = Color.White };
-            orPanel.Paint += (s, e) => {
-                var g = e.Graphics;
-                using (var p = new Pen(C_Border)) {
-                    g.DrawLine(p, 0, 11, fw / 2 - 20, 11);
-                    g.DrawLine(p, fw / 2 + 20, 11, fw, 11);
+            var orPanel = new BufferedPanel { Location = new Point(CardPad, y), Size = new Size(InnerW, 22), BackColor = Color.White };
+            orPanel.Paint += (s, e) =>
+            {
+                using (var p = new Pen(Theme.Line))
+                {
+                    e.Graphics.DrawLine(p, 0, 11, InnerW / 2 - 20, 11);
+                    e.Graphics.DrawLine(p, InnerW / 2 + 20, 11, InnerW, 11);
                 }
-                using (var f2 = new Font("Segoe UI", 9f))
-                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString("or", f2, new SolidBrush(C_Sub), new RectangleF(0, 0, fw, 22), sf);
+                TextRenderer.DrawText(e.Graphics, "or", new Font("Segoe UI", 9f),
+                    new Rectangle(0, 0, InnerW, 22), Theme.LabelText,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             };
-            AddToCard(card, orPanel); cy += 28;
+            _card.Controls.Add(orPanel);
+            y += 22 + 14;
 
-            // Create Account button
-            var btnReg = new Button {
-                Text      = "👤  Create New Account",
-                Location  = new Point(pad, cy),
-                Size      = new Size(fw, 46),
+            // Create New Account (opens the Manager account form)
+            _btnReg = new RoundButton
+            {
+                Text = "Create New Account",
+                Outline = true,
+                Location = new Point(CardPad, y),
+                Size = new Size(InnerW, 46),
+                ForeColor = Theme.Brown,
                 BackColor = Color.White,
-                ForeColor = C_Brown,
-                FlatStyle = FlatStyle.Flat,
-                Font      = new Font("Segoe UI", 11f),
-                Cursor    = Cursors.Hand
+                Font = new Font("Segoe UI", 11f)
             };
-            btnReg.FlatAppearance.BorderSize  = 1;
-            btnReg.FlatAppearance.BorderColor = C_Border;
-            btnReg.MouseEnter += (s, e) => btnReg.BackColor = Color.FromArgb(250, 245, 238);
-            btnReg.MouseLeave += (s, e) => btnReg.BackColor = Color.White;
-            btnReg.Click += (s, e) => new Form2().ShowDialog();
-            AddToCard(card, btnReg); cy += 54;
+            _btnReg.Click += (s, e) => new Form2().ShowDialog();
+            _card.Controls.Add(_btnReg);
+            y += 46;
 
-            card.ClientSize = new Size(400, cy);
+            _card.Size = new Size(CardW, y + 36);
 
-            // ── Centre card on resize ─────────────────────────────
-            Action centre = () => {
-                int cx2 = Math.Max(0, (pnl.Width - card.Width) / 2);
-                int cy2 = Math.Max(8, (pnl.Height - card.Height) / 2);
-                card.Location = new Point(cx2, cy2);
-                bean.Location = new Point(cx2 + (card.Width - bean.Width) / 2, cy2 - 32);
+            // Enter key signs in
+            KeyEventHandler enter = (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; BtnLogin_Click(s, e); }
             };
-            pnl.Resize        += (s, e) => centre();
-            Shown             += (s, e) => centre();
-
-            // Enter key
-            _txtEmail.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) BtnLogin_Click(s, e); };
-            _txtPass.KeyDown  += (s, e) => { if (e.KeyCode == Keys.Enter) BtnLogin_Click(s, e); };
-
-            return pnl;
+            _txtEmail.Box.KeyDown += enter;
+            _txtPass.Box.KeyDown += enter;
         }
-
-        // ── Input composite panel ────────────────────────────────
-        Panel MakeInputPanel(string icon, TextBox txt, string ph, bool isPass, int x, int y, int w)
-        {
-            var pnl = new DoubleBufferedPanel {
-                Location  = new Point(x, y),
-                Size      = new Size(w, 48),
-                BackColor = C_FieldBg
-            };
-            pnl.Paint += (s, e) => {
-                var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
-                bool focused = txt.Focused;
-                var borderCol = focused ? C_Brown : C_Border;
-                using (var p = new Pen(borderCol, focused ? 1.8f : 1f))
-                    g.DrawRectangle(p, 0, 0, pnl.Width - 1, pnl.Height - 1);
-                // Icon
-                using (var f2 = new Font("Segoe UI Emoji", 14f))
-                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString(icon, f2, new SolidBrush(C_Sub), new RectangleF(0, 0, 42, pnl.Height));
-            };
-
-            txt.Location = new Point(42, (pnl.Height - txt.Font.Height - 4) / 2);
-            txt.Size     = new Size(w - 88, txt.Font.Height + 6);
-            txt.BackColor = C_FieldBg;
-
-            SetPH(txt, ph, isPass, pnl);
-
-            txt.GotFocus  += (s, e) => pnl.Invalidate();
-            txt.LostFocus += (s, e) => pnl.Invalidate();
-
-            pnl.Controls.Add(txt);
-            pnl.Click += (s, e) => txt.Focus();
-            return pnl;
-        }
-
-        void SetPH(TextBox txt, string ph, bool isPass, Panel parent)
-        {
-            txt.Text      = ph;
-            txt.ForeColor = C_Sub;
-            if (isPass) txt.PasswordChar = '\0';
-
-            txt.GotFocus += (s, e) => {
-                if (txt.ForeColor == C_Sub) {
-                    txt.Text = ""; txt.ForeColor = C_Text;
-                    if (isPass) txt.PasswordChar = '●';
-                }
-            };
-            txt.LostFocus += (s, e) => {
-                if (string.IsNullOrEmpty(txt.Text)) {
-                    txt.Text = ph; txt.ForeColor = C_Sub;
-                    if (isPass) txt.PasswordChar = '\0';
-                }
-            };
-        }
-
-        // ── Utilities ────────────────────────────────────────────
-        Label MakeLabel(string text, Font font, Color fore, ContentAlignment align)
-        {
-            return new Label {
-                Text      = text,
-                Font      = font,
-                ForeColor = fore,
-                BackColor = Color.Transparent,
-                TextAlign = align,
-                AutoSize  = false
-            };
-        }
-
-        void AddToCard(Panel card, Control c) => card.Controls.Add(c);
 
         // ═══════════════════════════════════════════════════════════
         //  LOGIN
+        //  Allowed: Cashier, HeadChef, Manager, Owner
+        //  Blocked: Customer and any unknown role
         // ═══════════════════════════════════════════════════════════
         void BtnLogin_Click(object sender, EventArgs e)
         {
             _lblError.Visible = false;
             string email = _txtEmail.Text.Trim();
-            string pw    = _txtPass.Text;
+            string pw = _txtPass.Text;
 
-            if (email == "Email address" || string.IsNullOrEmpty(email)) { ShowErr("⚠  Please enter your email address."); return; }
-            if (!email.Contains("@"))                                     { ShowErr("⚠  Enter a valid email address.");     return; }
-            if (pw == "Password"        || string.IsNullOrEmpty(pw))     { ShowErr("⚠  Please enter your password.");      return; }
+            if (string.IsNullOrEmpty(email)) { ShowErr("⚠  Please enter your email address."); return; }
+            if (!email.Contains("@")) { ShowErr("⚠  Enter a valid email address."); return; }
+            if (string.IsNullOrEmpty(pw)) { ShowErr("⚠  Please enter your password."); return; }
 
             _btnLogin.Enabled = false; _btnLogin.Text = "Signing in..."; Cursor = Cursors.WaitCursor;
-            try {
+            try
+            {
                 string role = DatabaseHelper.Login(email, pw);
                 if (role == null) { ShowErr("⚠  Incorrect email or password."); return; }
+
                 Form next;
-                switch (role) {
-                    case "Manager":  next = new Manager();        break;
-                    case "Owner":    next = new OwnerDashboard(); break;
-                    case "HeadChef": next = new HeadChef();       break;
-                    default:         next = new Cashier();        break;
+                switch (role)
+                {
+                    case "Manager": next = new Manager(); break;
+                    case "Owner": next = new OwnerDashboard(); break;
+                    case "HeadChef": next = new HeadChef(); break;
+                    case "Cashier": next = new Cashier(); break;
+                    case "Customer":
+                        ShowErr("⚠  Customers cannot log in to this system.");
+                        return;
+                    default:
+                        ShowErr("⚠  This account type cannot sign in to this system.");
+                        return;
                 }
+
                 next.FormClosed += (s2, e2) => Close();
                 next.Show(); Hide();
             }
@@ -637,7 +400,47 @@ namespace Cafe101
         void ShowErr(string msg) { _lblError.Text = msg; _lblError.Visible = true; }
     }
 
-    // ── Double-buffered panel to eliminate flicker ───────────────
+    // Small eye icon that shows / hides the password
+    internal class EyeToggle : Control
+    {
+        public bool Revealed { get; private set; }
+
+        public EyeToggle()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Color.White;
+            Cursor = Cursors.Hand;
+            TabStop = false;
+            Size = new Size(28, 24);
+        }
+
+        protected override void OnClick(EventArgs e)
+        {
+            Revealed = !Revealed;
+            Invalidate();
+            base.OnClick(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int cx = Width / 2, cy = Height / 2;
+
+            using (var pen = new Pen(Theme.Brown, 1.6f))
+            using (var br = new SolidBrush(Theme.Brown))
+            {
+                g.DrawEllipse(pen, cx - 9, cy - 5, 18, 10);   // eye outline
+                g.FillEllipse(br, cx - 3, cy - 3, 6, 6);      // pupil
+                if (!Revealed)
+                    g.DrawLine(pen, cx - 9, cy + 7, cx + 9, cy - 7);   // slash = hidden
+            }
+        }
+    }
+
+    // ── Double-buffered panel to eliminate flicker (used by other screens too) ──
     class DoubleBufferedPanel : Panel
     {
         public DoubleBufferedPanel() { DoubleBuffered = true; ResizeRedraw = true; }

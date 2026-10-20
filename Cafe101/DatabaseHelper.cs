@@ -16,7 +16,7 @@ namespace Cafe101
             "Encrypt=False;" +
             "Connect Timeout=15;";
 
-        public static int    CurrentUserId   { get; set; }
+        public static int CurrentUserId { get; set; }
         public static string CurrentUserName { get; set; } = "";
         public static string CurrentUserRole { get; set; } = "";
 
@@ -31,7 +31,7 @@ namespace Cafe101
         public static int ExecuteNonQuery(string sql, params SqlParameter[] p)
         {
             using (var conn = GetConnection())
-            using (var cmd  = new SqlCommand(sql, conn))
+            using (var cmd = new SqlCommand(sql, conn))
             {
                 cmd.CommandTimeout = 30;
                 if (p != null) cmd.Parameters.AddRange(p);
@@ -43,7 +43,7 @@ namespace Cafe101
         public static object ExecuteScalar(string sql, params SqlParameter[] p)
         {
             using (var conn = GetConnection())
-            using (var cmd  = new SqlCommand(sql, conn))
+            using (var cmd = new SqlCommand(sql, conn))
             {
                 cmd.CommandTimeout = 30;
                 if (p != null) cmd.Parameters.AddRange(p);
@@ -56,8 +56,8 @@ namespace Cafe101
         {
             var dt = new DataTable();
             using (var conn = GetConnection())
-            using (var cmd  = new SqlCommand(sql, conn))
-            using (var da   = new SqlDataAdapter(cmd))
+            using (var cmd = new SqlCommand(sql, conn))
+            using (var da = new SqlDataAdapter(cmd))
             {
                 cmd.CommandTimeout = 30;
                 if (p != null) cmd.Parameters.AddRange(p);
@@ -228,6 +228,19 @@ namespace Cafe101
         }
 
         // ── AUTH ─────────────────────────────────────────────────
+
+        // Only these roles may log in or be created as staff.
+        // Customers are stored in the separate Customers table and never log in —
+        // a cashier processes their sales for them.
+        private static readonly string[] StaffRoles = { "Cashier", "HeadChef", "Manager", "Owner" };
+
+        private static bool IsStaffRole(string role) =>
+            Array.Exists(StaffRoles, r => string.Equals(r, role, StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>True while a Manager is signed in.</summary>
+        public static bool IsManagerSignedIn =>
+            string.Equals(CurrentUserRole, "Manager", StringComparison.OrdinalIgnoreCase);
+
         public static string Login(string email, string password)
         {
             var dt = GetDataTable(
@@ -236,15 +249,38 @@ namespace Cafe101
                 new SqlParameter("@e", email),
                 new SqlParameter("@p", HashPassword(password)));
             if (dt.Rows.Count == 0) return null;
-            CurrentUserId   = (int)dt.Rows[0]["UserID"];
+
+            string role = dt.Rows[0]["Role"].ToString();
+            if (!IsStaffRole(role)) return null;   // only staff roles can log in
+
+            CurrentUserId = (int)dt.Rows[0]["UserID"];
             CurrentUserName = dt.Rows[0]["FullName"].ToString();
-            CurrentUserRole = dt.Rows[0]["Role"].ToString();
+            CurrentUserRole = role;
             return CurrentUserRole;
+        }
+
+        /// <summary>Clears the signed-in user. Call this from every Sign Out button.</summary>
+        public static void Logout()
+        {
+            CurrentUserId = 0;
+            CurrentUserName = "";
+            CurrentUserRole = "";
         }
 
         public static bool RegisterUser(string firstName, string lastName, string email,
             string phone, string password, string role, string gender, DateTime? dob, string address)
         {
+            // Only the four staff roles can ever be created (never Customer).
+            if (!IsStaffRole(role))
+                throw new InvalidOperationException("Invalid account type.");
+
+            // Signed-in Manager  → may create Cashier, HeadChef, Manager or Owner.
+            // Nobody signed in   → (login page) may only create a Manager account.
+            if (!IsManagerSignedIn &&
+                !string.Equals(role, "Manager", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    "Only a signed-in Manager can create Cashier, HeadChef or Owner accounts.");
+
             if (Convert.ToInt32(ExecuteScalar(
                 "SELECT COUNT(*) FROM Users WHERE Email=@e",
                 new SqlParameter("@e", email))) > 0) return false;
@@ -254,10 +290,10 @@ namespace Cafe101
                 new SqlParameter("@fn", firstName),
                 new SqlParameter("@ln", lastName),
                 new SqlParameter("@em", email),
-                new SqlParameter("@ph", (object)phone   ?? DBNull.Value),
+                new SqlParameter("@ph", (object)phone ?? DBNull.Value),
                 new SqlParameter("@pw", HashPassword(password)),
                 new SqlParameter("@ro", role),
-                new SqlParameter("@ge", (object)gender  ?? DBNull.Value),
+                new SqlParameter("@ge", (object)gender ?? DBNull.Value),
                 new SqlParameter("@db", dob.HasValue ? (object)dob.Value : DBNull.Value),
                 new SqlParameter("@ad", (object)address ?? DBNull.Value));
             return true;
@@ -326,20 +362,20 @@ namespace Cafe101
             ExecuteNonQuery(
                 "INSERT INTO Customers (FirstName,LastName,Email,Phone,Address,Notes) VALUES (@fn,@ln,@em,@ph,@ad,@nt)",
                 new SqlParameter("@fn", firstName), new SqlParameter("@ln", lastName),
-                new SqlParameter("@em", (object)email   ?? DBNull.Value),
-                new SqlParameter("@ph", (object)phone   ?? DBNull.Value),
+                new SqlParameter("@em", (object)email ?? DBNull.Value),
+                new SqlParameter("@ph", (object)phone ?? DBNull.Value),
                 new SqlParameter("@ad", (object)address ?? DBNull.Value),
-                new SqlParameter("@nt", (object)notes   ?? DBNull.Value));
+                new SqlParameter("@nt", (object)notes ?? DBNull.Value));
 
         public static void UpdateCustomer(int id, string firstName, string lastName,
             string email, string phone, string address, string notes) =>
             ExecuteNonQuery(
                 "UPDATE Customers SET FirstName=@fn,LastName=@ln,Email=@em,Phone=@ph,Address=@ad,Notes=@nt WHERE CustomerID=@id",
                 new SqlParameter("@fn", firstName), new SqlParameter("@ln", lastName),
-                new SqlParameter("@em", (object)email   ?? DBNull.Value),
-                new SqlParameter("@ph", (object)phone   ?? DBNull.Value),
+                new SqlParameter("@em", (object)email ?? DBNull.Value),
+                new SqlParameter("@ph", (object)phone ?? DBNull.Value),
                 new SqlParameter("@ad", (object)address ?? DBNull.Value),
-                new SqlParameter("@nt", (object)notes   ?? DBNull.Value),
+                new SqlParameter("@nt", (object)notes ?? DBNull.Value),
                 new SqlParameter("@id", id));
 
         public static void DeleteCustomer(int id) =>
@@ -386,15 +422,15 @@ namespace Cafe101
                 "PaymentStatus,Subtotal,VAT,TotalAmount,Notes,Status) " +
                 "OUTPUT INSERTED.OrderID " +
                 "VALUES (@cn,@cid,@tn,@ot,@pm,'Paid',@sub,@vat,@tot,@nt,'Pending')",
-                new SqlParameter("@cn",  customerName),
+                new SqlParameter("@cn", customerName),
                 new SqlParameter("@cid", cashierId),
-                new SqlParameter("@tn",  string.IsNullOrWhiteSpace(tableNumber) ? (object)DBNull.Value : tableNumber),
-                new SqlParameter("@ot",  orderType),
-                new SqlParameter("@pm",  (object)paymentMethod ?? DBNull.Value),
+                new SqlParameter("@tn", string.IsNullOrWhiteSpace(tableNumber) ? (object)DBNull.Value : tableNumber),
+                new SqlParameter("@ot", orderType),
+                new SqlParameter("@pm", (object)paymentMethod ?? DBNull.Value),
                 new SqlParameter("@sub", subtotal),
                 new SqlParameter("@vat", vat),
                 new SqlParameter("@tot", total),
-                new SqlParameter("@nt",  (object)notes ?? DBNull.Value)));
+                new SqlParameter("@nt", (object)notes ?? DBNull.Value)));
         }
 
         public static void AddOrderItem(int orderId, int itemId, string itemName, int qty, decimal unitPrice)
@@ -407,16 +443,16 @@ namespace Cafe101
             ExecuteNonQuery(
                 "INSERT INTO OrderItems (OrderID,ItemID,ItemName,Quantity,UnitPrice) VALUES (@oid,@iid,@nm,@qty,@up)",
                 new SqlParameter("@oid", orderId), new SqlParameter("@iid", itemId),
-                new SqlParameter("@nm",  itemName), new SqlParameter("@qty", qty),
-                new SqlParameter("@up",  unitPrice));
+                new SqlParameter("@nm", itemName), new SqlParameter("@qty", qty),
+                new SqlParameter("@up", unitPrice));
         }
 
         // ── STOCK-SAFE ORDER PLACEMENT ───────────────────────────
         public class OrderLine
         {
-            public int     ItemID;
-            public string  Name;
-            public int     Quantity;
+            public int ItemID;
+            public string Name;
+            public int Quantity;
             public decimal UnitPrice;
         }
 
@@ -451,7 +487,7 @@ namespace Cafe101
                                 "UPDATE MenuItems SET StockQty=StockQty-@q WHERE ItemID=@id AND StockQty>=@q",
                                 conn, tx))
                             {
-                                cmd.Parameters.Add(new SqlParameter("@q",  l.Quantity));
+                                cmd.Parameters.Add(new SqlParameter("@q", l.Quantity));
                                 cmd.Parameters.Add(new SqlParameter("@id", l.ItemID));
                                 if (cmd.ExecuteNonQuery() == 0)
                                     throw new InvalidOperationException("Not enough stock for '" + l.Name + "'.");
@@ -466,14 +502,14 @@ namespace Cafe101
                             "OUTPUT INSERTED.OrderID " +
                             "VALUES (@cn,@cid,NULL,@ot,@pm,'Paid',@sub,@vat,@tot,@nt,'Pending')", conn, tx))
                         {
-                            cmd.Parameters.Add(new SqlParameter("@cn",  customerName));
+                            cmd.Parameters.Add(new SqlParameter("@cn", customerName));
                             cmd.Parameters.Add(new SqlParameter("@cid", cashierId));
-                            cmd.Parameters.Add(new SqlParameter("@ot",  orderType));
-                            cmd.Parameters.Add(new SqlParameter("@pm",  (object)paymentMethod ?? DBNull.Value));
+                            cmd.Parameters.Add(new SqlParameter("@ot", orderType));
+                            cmd.Parameters.Add(new SqlParameter("@pm", (object)paymentMethod ?? DBNull.Value));
                             cmd.Parameters.Add(new SqlParameter("@sub", subtotal));
                             cmd.Parameters.Add(new SqlParameter("@vat", vat));
                             cmd.Parameters.Add(new SqlParameter("@tot", total));
-                            cmd.Parameters.Add(new SqlParameter("@nt",  (object)notes ?? DBNull.Value));
+                            cmd.Parameters.Add(new SqlParameter("@nt", (object)notes ?? DBNull.Value));
                             orderId = Convert.ToInt32(cmd.ExecuteScalar());
                         }
 
@@ -486,9 +522,9 @@ namespace Cafe101
                             {
                                 cmd.Parameters.Add(new SqlParameter("@oid", orderId));
                                 cmd.Parameters.Add(new SqlParameter("@iid", l.ItemID));
-                                cmd.Parameters.Add(new SqlParameter("@nm",  l.Name));
+                                cmd.Parameters.Add(new SqlParameter("@nm", l.Name));
                                 cmd.Parameters.Add(new SqlParameter("@qty", l.Quantity));
-                                cmd.Parameters.Add(new SqlParameter("@up",  l.UnitPrice));
+                                cmd.Parameters.Add(new SqlParameter("@up", l.UnitPrice));
                                 cmd.ExecuteNonQuery();
                             }
                         }
@@ -516,7 +552,7 @@ namespace Cafe101
                          "o.TotalAmount AS [Total R], CONVERT(NVARCHAR,o.CreatedAt,103)+' '+CONVERT(NVARCHAR(5),o.CreatedAt,108) AS [Date/Time] " +
                          "FROM Orders o WHERE 1=1 ";
             var ps = new System.Collections.Generic.List<SqlParameter>();
-            if (status != null)    { sql += "AND o.Status=@st "; ps.Add(new SqlParameter("@st", status)); }
+            if (status != null) { sql += "AND o.Status=@st "; ps.Add(new SqlParameter("@st", status)); }
             if (dateFrom.HasValue) { sql += "AND CAST(o.CreatedAt AS DATE)>=@df "; ps.Add(new SqlParameter("@df", dateFrom.Value.Date)); }
             sql += "ORDER BY o.CreatedAt DESC";
             return GetDataTable(sql, ps.ToArray());
@@ -549,16 +585,16 @@ namespace Cafe101
             ExecuteNonQuery(
                 "INSERT INTO Suppliers (CompanyName,ContactName,Phone,Email,Address) VALUES (@cn,@ct,@ph,@em,@ad)",
                 new SqlParameter("@cn", company), new SqlParameter("@ct", (object)contact ?? DBNull.Value),
-                new SqlParameter("@ph", (object)phone   ?? DBNull.Value),
-                new SqlParameter("@em", (object)email   ?? DBNull.Value),
+                new SqlParameter("@ph", (object)phone ?? DBNull.Value),
+                new SqlParameter("@em", (object)email ?? DBNull.Value),
                 new SqlParameter("@ad", (object)address ?? DBNull.Value));
 
         public static void UpdateSupplier(int id, string company, string contact, string phone, string email, string address) =>
             ExecuteNonQuery(
                 "UPDATE Suppliers SET CompanyName=@cn,ContactName=@ct,Phone=@ph,Email=@em,Address=@ad WHERE SupplierID=@id",
                 new SqlParameter("@cn", company), new SqlParameter("@ct", (object)contact ?? DBNull.Value),
-                new SqlParameter("@ph", (object)phone   ?? DBNull.Value),
-                new SqlParameter("@em", (object)email   ?? DBNull.Value),
+                new SqlParameter("@ph", (object)phone ?? DBNull.Value),
+                new SqlParameter("@em", (object)email ?? DBNull.Value),
                 new SqlParameter("@ad", (object)address ?? DBNull.Value),
                 new SqlParameter("@id", id));
 
@@ -585,9 +621,9 @@ namespace Cafe101
                 "INSERT INTO PurchaseOrders (SupplierID,ItemName,Quantity,UnitPrice,ExpectedDate,Notes) VALUES (@sid,@in,@qty,@up,@ed,@nt)",
                 new SqlParameter("@sid", supplierId), new SqlParameter("@in", itemName),
                 new SqlParameter("@qty", qty),
-                new SqlParameter("@up",  unitPrice.HasValue ? (object)unitPrice.Value : DBNull.Value),
-                new SqlParameter("@ed",  expectedDate.Date),
-                new SqlParameter("@nt",  (object)notes ?? DBNull.Value));
+                new SqlParameter("@up", unitPrice.HasValue ? (object)unitPrice.Value : DBNull.Value),
+                new SqlParameter("@ed", expectedDate.Date),
+                new SqlParameter("@nt", (object)notes ?? DBNull.Value));
 
         public static void UpdatePurchaseOrder(int poId, int supplierId, string itemName, int qty,
             decimal? unitPrice, DateTime expectedDate, string notes) =>
@@ -595,10 +631,10 @@ namespace Cafe101
                 "UPDATE PurchaseOrders SET SupplierID=@sid,ItemName=@in,Quantity=@qty,UnitPrice=@up,ExpectedDate=@ed,Notes=@nt WHERE POID=@id",
                 new SqlParameter("@sid", supplierId), new SqlParameter("@in", itemName),
                 new SqlParameter("@qty", qty),
-                new SqlParameter("@up",  unitPrice.HasValue ? (object)unitPrice.Value : DBNull.Value),
-                new SqlParameter("@ed",  expectedDate.Date),
-                new SqlParameter("@nt",  (object)notes ?? DBNull.Value),
-                new SqlParameter("@id",  poId));
+                new SqlParameter("@up", unitPrice.HasValue ? (object)unitPrice.Value : DBNull.Value),
+                new SqlParameter("@ed", expectedDate.Date),
+                new SqlParameter("@nt", (object)notes ?? DBNull.Value),
+                new SqlParameter("@id", poId));
 
         public static void CancelPurchaseOrder(int poId) =>
             ExecuteNonQuery("UPDATE PurchaseOrders SET Status='Cancelled' WHERE POID=@id", new SqlParameter("@id", poId));
@@ -733,27 +769,27 @@ namespace Cafe101
                 "AND PaymentStatus='Paid' " +
                 "GROUP BY CAST(CreatedAt AS DATE) ORDER BY SaleDate",
                 new SqlParameter("@from", from.Date),
-                new SqlParameter("@to",   to.Date));
+                new SqlParameter("@to", to.Date));
 
         public static int GetTotalOrdersInRange(DateTime from, DateTime to) =>
             Convert.ToInt32(ExecuteScalar(
                 "SELECT COUNT(*) FROM Orders " +
                 "WHERE CAST(CreatedAt AS DATE) BETWEEN @from AND @to",
                 new SqlParameter("@from", from.Date),
-                new SqlParameter("@to",   to.Date)) ?? 0);
+                new SqlParameter("@to", to.Date)) ?? 0);
 
         public static int GetCompletedOrdersInRange(DateTime from, DateTime to) =>
             Convert.ToInt32(ExecuteScalar(
                 "SELECT COUNT(*) FROM Orders WHERE Status='Served' " +
                 "AND CAST(CreatedAt AS DATE) BETWEEN @from AND @to",
                 new SqlParameter("@from", from.Date),
-                new SqlParameter("@to",   to.Date)) ?? 0);
+                new SqlParameter("@to", to.Date)) ?? 0);
 
         public static int GetCancelledOrdersInRange(DateTime from, DateTime to) =>
             Convert.ToInt32(ExecuteScalar(
                 "SELECT COUNT(*) FROM Orders WHERE Status='Cancelled' " +
                 "AND CAST(CreatedAt AS DATE) BETWEEN @from AND @to",
                 new SqlParameter("@from", from.Date),
-                new SqlParameter("@to",   to.Date)) ?? 0);
+                new SqlParameter("@to", to.Date)) ?? 0);
     }
 }
