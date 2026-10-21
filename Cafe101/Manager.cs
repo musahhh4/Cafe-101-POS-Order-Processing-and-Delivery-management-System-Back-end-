@@ -601,7 +601,7 @@ namespace Cafe101
                 if (string.IsNullOrWhiteSpace(txtSrch.Text))
                 {
                     txtSrch.ForeColor = Color.Gray;
-                    txtSrch.Text = showingPOs ? "Search purchase orders..." : "Search suppliers...";
+                    txtSrch.Text = showingPOs ? "Search purchase orders..." : "Search suppliers or products...";
                 }
             };
             _pnlSearch.Controls.Clear();
@@ -620,7 +620,7 @@ namespace Cafe101
 
             Action loadSuppliers = () => {
                 _lblLeftTitle.Text = "Suppliers";
-                lblDetail.Text = "  Purchase Orders for Supplier  (click a row)";
+                lblDetail.Text = "  Products Sold by this Supplier  (click a supplier)";
                 string q = txtSrch.ForeColor == Color.Gray ? "" : txtSrch.Text.Trim();
                 FillGrid(_dgLeft, DatabaseHelper.GetSuppliers(q.Length >= 2 ? q : ""));
                 dgDetail.DataSource = null; dgDetail.Columns.Clear();
@@ -652,14 +652,8 @@ namespace Cafe101
                         var cell = _dgLeft.SelectedRows[0].Cells["SupplierID"];
                         if (cell?.Value == null) return;
                         int sid = Convert.ToInt32(cell.Value);
-                        FillGrid(dgDetail, DatabaseHelper.GetDataTable(
-                            "SELECT po.POID AS [PO #], po.ItemName AS [Item], " +
-                            "po.Quantity AS [Qty], po.Status, " +
-                            "CONVERT(NVARCHAR,po.ExpectedDate,103) AS [Expected], " +
-                            "ISNULL(po.Notes,'') AS [Notes] " +
-                            "FROM PurchaseOrders po WHERE po.SupplierID=@sid ORDER BY po.CreatedAt DESC",
-                            new SqlParameter("@sid", sid)));
-                        ColourPOStatus(dgDetail);
+                        FillGrid(dgDetail, DatabaseHelper.GetSupplierProducts(sid));
+                        if (dgDetail.Columns.Contains("ProductID")) dgDetail.Columns["ProductID"].Visible = false;
                     }
                 }
                 catch { }
@@ -677,7 +671,7 @@ namespace Cafe101
                 showingPOs = toPOs;
                 ClearActionButtons();
                 txtSrch.ForeColor = Color.Gray;
-                txtSrch.Text = toPOs ? "Search purchase orders..." : "Search suppliers...";
+                txtSrch.Text = toPOs ? "Search purchase orders..." : "Search suppliers or products...";
 
                 btnPO.BackColor = toPOs ? Brown : Color.FromArgb(150, 118, 88);
                 btnPO.Font = new Font("Segoe UI", 9.5f, toPOs ? FontStyle.Bold : FontStyle.Regular);
@@ -722,6 +716,13 @@ namespace Cafe101
                             loadSuppliers();
                         }
                     }, 2);
+                    AddActionBtn("📦 Products", Purple, () => {
+                        if (_dgLeft.SelectedRows.Count == 0) { Msg("Select a supplier first."); return; }
+                        int sid = Convert.ToInt32(_dgLeft.SelectedRows[0].Cells["SupplierID"].Value);
+                        string nm = _dgLeft.SelectedRows[0].Cells["CompanyName"].Value?.ToString();
+                        ShowSupplierProductsDialog(sid, nm);
+                        loadSuppliers();
+                    }, 3);
                 }
             };
 
@@ -1273,9 +1274,10 @@ namespace Cafe101
 
         void ShowPODialog(int? poId)
         {
-            var f = DlgForm(poId.HasValue ? "Edit Purchase Order" : "New Purchase Order", 480, 460);
+            var f = DlgForm(poId.HasValue ? "Edit Purchase Order" : "New Purchase Order", 480, 560);
             var supps = DatabaseHelper.GetSuppliers();
             int y = 18; int lx = 18; int w = 424;
+            const string SearchHint = "Type to search this supplier's products...";
 
             f.Controls.Add(new Label { Text = "Supplier: *", Location = new Point(lx, y), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) }); y += 22;
             var cmbS = new ComboBox
@@ -1286,8 +1288,34 @@ namespace Cafe101
                 Font = new Font("Segoe UI", 10f)
             };
             foreach (DataRow r in supps.Rows) cmbS.Items.Add(new SuppItem(r["CompanyName"].ToString(), Convert.ToInt32(r["SupplierID"])));
-            cmbS.DisplayMember = "Name"; if (cmbS.Items.Count > 0) cmbS.SelectedIndex = 0;
+            cmbS.DisplayMember = "Name";
             f.Controls.Add(cmbS); y += 38;
+
+            // ── Product search + product list (filtered by the selected supplier) ──
+            f.Controls.Add(new Label { Text = "Search Products:", Location = new Point(lx, y), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) }); y += 22;
+            var tSearch = new TextBox
+            {
+                Location = new Point(lx, y),
+                Size = new Size(w, 30),
+                Font = new Font("Segoe UI", 10f),
+                BorderStyle = BorderStyle.FixedSingle,
+                Text = SearchHint,
+                ForeColor = Color.Gray
+            };
+            tSearch.GotFocus += (s, e) => { if (tSearch.ForeColor == Color.Gray) { tSearch.Text = ""; tSearch.ForeColor = Color.Black; } };
+            tSearch.LostFocus += (s, e) => { if (string.IsNullOrWhiteSpace(tSearch.Text)) { tSearch.ForeColor = Color.Gray; tSearch.Text = SearchHint; } };
+            _tip.SetToolTip(tSearch, "Filter the supplier's product list as you type");
+            f.Controls.Add(tSearch); y += 38;
+
+            f.Controls.Add(new Label { Text = "Product: *", Location = new Point(lx, y), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) }); y += 22;
+            var cmbP = new ComboBox
+            {
+                Location = new Point(lx, y),
+                Size = new Size(w, 30),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = new Font("Segoe UI", 10f)
+            };
+            f.Controls.Add(cmbP); y += 38;
 
             TextBox FT(string lbl, string tip = null)
             {
@@ -1297,9 +1325,35 @@ namespace Cafe101
                 f.Controls.Add(t); y += 38; return t;
             }
 
-            var tItem = FT("Item Name: *", "Name of the item being ordered");
             var tQty = FT("Quantity: *", "Number of units (whole number)");
-            var tUp = FT("Unit Price (R):", "Optional — estimated unit cost");
+
+            // ── Read-only price + total, side by side ──
+            int half = (w - 12) / 2;
+            f.Controls.Add(new Label { Text = "Unit Price (R) — set by supplier:", Location = new Point(lx, y), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) });
+            f.Controls.Add(new Label { Text = "Order Total (R):", Location = new Point(lx + half + 12, y), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) }); y += 22;
+            var tUp = new TextBox
+            {
+                Location = new Point(lx, y),
+                Size = new Size(half, 30),
+                Font = new Font("Segoe UI", 10f),
+                BorderStyle = BorderStyle.FixedSingle,
+                ReadOnly = true,
+                TabStop = false,
+                BackColor = Color.FromArgb(235, 230, 222)
+            };
+            var tTotal = new TextBox
+            {
+                Location = new Point(lx + half + 12, y),
+                Size = new Size(half, 30),
+                Font = new Font("Segoe UI", 10f),
+                BorderStyle = BorderStyle.FixedSingle,
+                ReadOnly = true,
+                TabStop = false,
+                BackColor = Color.FromArgb(235, 230, 222)
+            };
+            _tip.SetToolTip(tUp, "Filled in automatically from the supplier's price list — cannot be edited here");
+            _tip.SetToolTip(tTotal, "Quantity × unit price");
+            f.Controls.Add(tUp); f.Controls.Add(tTotal); y += 38;
 
             f.Controls.Add(new Label { Text = "Expected Delivery Date: *", Location = new Point(lx, y), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) }); y += 22;
             var dtp = new DateTimePicker { Location = new Point(lx, y), Size = new Size(w, 30), Format = DateTimePickerFormat.Short, Value = DateTime.Today.AddDays(3) };
@@ -1309,44 +1363,104 @@ namespace Cafe101
             var lblErr = new Label { Location = new Point(lx, y), AutoSize = true, ForeColor = Color.FromArgb(180, 50, 50), Font = new Font("Segoe UI", 9f, FontStyle.Bold), Visible = false };
             f.Controls.Add(lblErr);
 
+            // ── Behaviour: supplier → products → price → total ──
+            decimal? currentPrice = null;
+            bool loading = false;
+
+            Action refreshTotal = () => {
+                if (currentPrice.HasValue && int.TryParse(tQty.Text, out int q) && q > 0)
+                    tTotal.Text = (currentPrice.Value * q).ToString("N2");
+                else tTotal.Text = "";
+            };
+            Action updatePrice = () => {
+                var pi = cmbP.SelectedItem as ProdItem;
+                currentPrice = pi != null ? pi.Price : null;
+                tUp.Text = currentPrice.HasValue ? currentPrice.Value.ToString("N2") : "";
+                refreshTotal();
+            };
+            Action loadProducts = () => {
+                cmbP.Items.Clear();
+                if (cmbS.SelectedItem != null)
+                {
+                    string q = tSearch.ForeColor == Color.Gray ? "" : tSearch.Text.Trim();
+                    var dt = DatabaseHelper.GetSupplierProducts(((SuppItem)cmbS.SelectedItem).Id, q);
+                    foreach (DataRow r in dt.Rows)
+                        cmbP.Items.Add(new ProdItem(Convert.ToInt32(r["ProductID"]), r["Product"].ToString(),
+                                                    r["Unit"].ToString(), Convert.ToDecimal(r["Unit Price"])));
+                    if (cmbP.Items.Count > 0) cmbP.SelectedIndex = 0;
+                }
+                updatePrice();
+            };
+
+            cmbP.SelectedIndexChanged += (s, e) => updatePrice();
+            cmbS.SelectedIndexChanged += (s, e) => { if (!loading) loadProducts(); };
+            tSearch.TextChanged += (s, e) => { if (tSearch.ForeColor != Color.Gray) loadProducts(); };
+            tQty.TextChanged += (s, e) => refreshTotal();
+
             if (poId.HasValue)
             {
                 var dt = DatabaseHelper.GetDataTable("SELECT * FROM PurchaseOrders WHERE POID=@id", new SqlParameter("@id", poId.Value));
                 if (dt.Rows.Count > 0)
                 {
                     var r = dt.Rows[0];
-                    tItem.Text = r["ItemName"].ToString(); tQty.Text = r["Quantity"].ToString();
-                    tUp.Text = r["UnitPrice"] is DBNull ? "" : r["UnitPrice"].ToString();
-                    dtp.Value = Convert.ToDateTime(r["ExpectedDate"]); tNotes.Text = r["Notes"].ToString();
                     int sid = Convert.ToInt32(r["SupplierID"]);
+                    loading = true;
                     for (int i = 0; i < cmbS.Items.Count; i++) if (((SuppItem)cmbS.Items[i]).Id == sid) { cmbS.SelectedIndex = i; break; }
+                    loading = false;
+                    loadProducts();
+
+                    string itemName = r["ItemName"].ToString();
+                    decimal? storedPrice = r["UnitPrice"] is DBNull ? (decimal?)null : Convert.ToDecimal(r["UnitPrice"]);
+
+                    int idx = -1;
+                    for (int i = 0; i < cmbP.Items.Count; i++)
+                    {
+                        var pi = (ProdItem)cmbP.Items[i];
+                        if (string.Equals(pi.Name, itemName, StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
+                    }
+                    if (idx < 0)
+                    {   // item isn't on the supplier's price list (older order, or product removed)
+                        cmbP.Items.Insert(0, new ProdItem(null, itemName, "", storedPrice));
+                        idx = 0;
+                    }
+                    cmbP.SelectedIndex = idx;
+
+                    // Keep the price this order was originally placed at
+                    currentPrice = storedPrice;
+                    tUp.Text = storedPrice.HasValue ? storedPrice.Value.ToString("N2") : "";
+
+                    tQty.Text = r["Quantity"].ToString();
+                    dtp.Value = Convert.ToDateTime(r["ExpectedDate"]);
+                    tNotes.Text = r["Notes"].ToString();
+                    refreshTotal();
                 }
             }
+            else if (cmbS.Items.Count > 0) cmbS.SelectedIndex = 0;
 
             var btn = DlgBtn(poId.HasValue ? "💾  SAVE CHANGES" : "➕  CREATE ORDER", Brown, new Point(lx, y + 28), new Size(w, 44));
             btn.Click += (s, e) => {
                 lblErr.Visible = false;
                 // Supplier
                 if (cmbS.SelectedItem == null) { lblErr.Text = "⚠  Please select a supplier."; lblErr.Visible = true; return; }
-                // Item name
-                if (string.IsNullOrWhiteSpace(tItem.Text)) { lblErr.Text = "⚠  Item name is required."; lblErr.Visible = true; tItem.Focus(); return; }
-                if (tItem.Text.Trim().Length < 2) { lblErr.Text = "⚠  Item name must be at least 2 characters."; lblErr.Visible = true; tItem.Focus(); return; }
+                // Product
+                var prod = cmbP.SelectedItem as ProdItem;
+                if (prod == null)
+                {
+                    lblErr.Text = cmbP.Items.Count == 0 && tSearch.ForeColor == Color.Gray
+                        ? "⚠  This supplier has no products yet (Suppliers → Products)."
+                        : "⚠  Please select a product (use the search box to find it).";
+                    lblErr.Visible = true; return;
+                }
                 // Quantity
                 if (string.IsNullOrWhiteSpace(tQty.Text)) { lblErr.Text = "⚠  Quantity is required."; lblErr.Visible = true; tQty.Focus(); return; }
                 if (!int.TryParse(tQty.Text, out int qty) || qty <= 0) { lblErr.Text = "⚠  Quantity must be a positive whole number (e.g. 10)."; lblErr.Visible = true; tQty.Focus(); return; }
                 if (qty > 10000) { lblErr.Text = "⚠  Quantity seems too large. Please verify."; lblErr.Visible = true; tQty.Focus(); return; }
-                // Unit price (optional but must be valid number if filled)
-                decimal? up = null;
-                if (!string.IsNullOrWhiteSpace(tUp.Text))
-                {
-                    if (!decimal.TryParse(tUp.Text, out decimal upv) || upv < 0) { lblErr.Text = "⚠  Unit price must be a valid positive number (e.g. 45.00)."; lblErr.Visible = true; tUp.Focus(); return; }
-                    up = upv;
-                }
                 // Delivery date must be today or future
                 if (dtp.Value.Date < DateTime.Today) { lblErr.Text = "⚠  Expected delivery date cannot be in the past."; lblErr.Visible = true; return; }
+
                 int sid2 = ((SuppItem)cmbS.SelectedItem).Id;
-                if (poId.HasValue) DatabaseHelper.UpdatePurchaseOrder(poId.Value, sid2, tItem.Text.Trim(), qty, up, dtp.Value, tNotes.Text.Trim());
-                else DatabaseHelper.CreatePurchaseOrder(sid2, tItem.Text.Trim(), qty, up, dtp.Value, tNotes.Text.Trim());
+                if (poId.HasValue) DatabaseHelper.UpdatePurchaseOrder(poId.Value, sid2, prod.Name, qty, currentPrice, dtp.Value, tNotes.Text.Trim());
+                else DatabaseHelper.CreatePurchaseOrder(sid2, prod.Name, qty, currentPrice, dtp.Value, tNotes.Text.Trim());
                 f.Close();
             };
             f.Controls.Add(btn);
@@ -1354,6 +1468,110 @@ namespace Cafe101
             f.ShowDialog();
         }
         class SuppItem { public string Name; public int Id; public SuppItem(string n, int i) { Name = n; Id = i; } public override string ToString() => Name; }
+        class ProdItem
+        {
+            public int? Id; public string Name; public string Unit; public decimal? Price;
+            public ProdItem(int? id, string name, string unit, decimal? price) { Id = id; Name = name; Unit = unit; Price = price; }
+            public override string ToString() => string.IsNullOrEmpty(Unit) ? Name : Name + "  (per " + Unit + ")";
+        }
+
+        // ─────────────────────────────────────────────────────────
+        //  SUPPLIER PRODUCTS (price list for one supplier)
+        // ─────────────────────────────────────────────────────────
+        void ShowSupplierProductsDialog(int supplierId, string company)
+        {
+            var f = DlgForm("Products — " + company, 640, 600);
+            int lx = 18; int w = 584;
+            int? editingId = null;
+            const string SearchHint = "Search products...";
+
+            f.Controls.Add(new Label { Text = "Products sold by " + company, Location = new Point(lx, 14), AutoSize = true, Font = new Font("Segoe UI", 12f, FontStyle.Bold), ForeColor = BrownDk });
+
+            var tSearch = new TextBox { Location = new Point(lx, 46), Size = new Size(w, 30), Font = new Font("Segoe UI", 10f), BorderStyle = BorderStyle.FixedSingle, Text = SearchHint, ForeColor = Color.Gray };
+            tSearch.GotFocus += (s, e) => { if (tSearch.ForeColor == Color.Gray) { tSearch.Text = ""; tSearch.ForeColor = Color.Black; } };
+            tSearch.LostFocus += (s, e) => { if (string.IsNullOrWhiteSpace(tSearch.Text)) { tSearch.ForeColor = Color.Gray; tSearch.Text = SearchHint; } };
+            f.Controls.Add(tSearch);
+
+            var dg = MakeGrid();
+            dg.Dock = DockStyle.None;
+            dg.Location = new Point(lx, 84);
+            dg.Size = new Size(w, 250);
+            f.Controls.Add(dg);
+
+            int y = 346;
+            f.Controls.Add(new Label { Text = "Product Name: *", Location = new Point(lx, y), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) });
+            f.Controls.Add(new Label { Text = "Unit: *", Location = new Point(lx + 308, y), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) });
+            f.Controls.Add(new Label { Text = "Unit Price (R): *", Location = new Point(lx + 308 + 130, y), AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) });
+            y += 22;
+            var tName = new TextBox { Location = new Point(lx, y), Size = new Size(296, 30), Font = new Font("Segoe UI", 10f), BorderStyle = BorderStyle.FixedSingle };
+            var cmbUnit = new ComboBox { Location = new Point(lx + 308, y), Size = new Size(118, 30), DropDownStyle = ComboBoxStyle.DropDown, Font = new Font("Segoe UI", 10f) };
+            cmbUnit.Items.AddRange(new object[] { "each", "kg", "g", "litre", "ml", "box", "bag", "tray", "pack", "block", "bottle", "dozen" });
+            var tPrice = new TextBox { Location = new Point(lx + 308 + 130, y), Size = new Size(146, 30), Font = new Font("Segoe UI", 10f), BorderStyle = BorderStyle.FixedSingle };
+            f.Controls.Add(tName); f.Controls.Add(cmbUnit); f.Controls.Add(tPrice);
+            y += 42;
+
+            var lblErr = new Label { Location = new Point(lx, y), AutoSize = true, ForeColor = Color.FromArgb(180, 50, 50), Font = new Font("Segoe UI", 9f, FontStyle.Bold), Visible = false };
+            f.Controls.Add(lblErr);
+            y += 24;
+
+            var btnSave = DlgBtn("➕  ADD PRODUCT", Brown, new Point(lx, y), new Size(290, 44));
+            var btnNew = DlgBtn("🆕  NEW", Blue, new Point(lx + 300, y), new Size(130, 44));
+            var btnDel = DlgBtn("🗑  REMOVE", Red, new Point(lx + 440, y), new Size(144, 44));
+            f.Controls.Add(btnSave); f.Controls.Add(btnNew); f.Controls.Add(btnDel);
+            f.ClientSize = new Size(640, y + 64);
+
+            bool binding = false;
+            Action clearForm = () => {
+                editingId = null; tName.Clear(); cmbUnit.Text = "each"; tPrice.Clear();
+                btnSave.Text = "➕  ADD PRODUCT"; lblErr.Visible = false;
+            };
+            Action reload = () => {
+                string q = tSearch.ForeColor == Color.Gray ? "" : tSearch.Text.Trim();
+                binding = true;
+                dg.DataSource = DatabaseHelper.GetSupplierProducts(supplierId, q);
+                if (dg.Columns.Contains("ProductID")) dg.Columns["ProductID"].Visible = false;
+                dg.ClearSelection();
+                binding = false;
+                clearForm();
+            };
+
+            dg.SelectionChanged += (s, e) => {
+                if (binding || dg.SelectedRows.Count == 0) return;
+                var row = dg.SelectedRows[0];
+                if (row.Cells["ProductID"].Value == null) return;
+                editingId = Convert.ToInt32(row.Cells["ProductID"].Value);
+                tName.Text = row.Cells["Product"].Value.ToString();
+                cmbUnit.Text = row.Cells["Unit"].Value.ToString();
+                tPrice.Text = Convert.ToDecimal(row.Cells["Unit Price"].Value).ToString("0.00");
+                btnSave.Text = "💾  SAVE CHANGES"; lblErr.Visible = false;
+            };
+            tSearch.TextChanged += (s, e) => { if (tSearch.ForeColor != Color.Gray) reload(); };
+            btnNew.Click += (s, e) => { dg.ClearSelection(); clearForm(); tName.Focus(); };
+
+            btnSave.Click += (s, e) => {
+                lblErr.Visible = false;
+                string name = tName.Text.Trim(); string unit = cmbUnit.Text.Trim();
+                if (name.Length < 2) { lblErr.Text = "⚠  Product name is required (at least 2 characters)."; lblErr.Visible = true; tName.Focus(); return; }
+                if (name.Length > 100) { lblErr.Text = "⚠  Product name is too long (max 100 characters)."; lblErr.Visible = true; tName.Focus(); return; }
+                if (unit.Length == 0 || unit.Length > 20) { lblErr.Text = "⚠  Enter a unit (e.g. kg, litre, each) — max 20 characters."; lblErr.Visible = true; cmbUnit.Focus(); return; }
+                if (!decimal.TryParse(tPrice.Text, out decimal price) || price < 0 || price > 100000)
+                { lblErr.Text = "⚠  Unit price must be a valid number (e.g. 45.00)."; lblErr.Visible = true; tPrice.Focus(); return; }
+                if (DatabaseHelper.SupplierProductExists(supplierId, name, editingId))
+                { lblErr.Text = "⚠  This supplier already has a product with that name."; lblErr.Visible = true; tName.Focus(); return; }
+
+                if (editingId.HasValue) DatabaseHelper.UpdateSupplierProduct(editingId.Value, name, unit, Math.Round(price, 2));
+                else DatabaseHelper.AddSupplierProduct(supplierId, name, unit, Math.Round(price, 2));
+                reload();
+            };
+            btnDel.Click += (s, e) => {
+                if (!editingId.HasValue) { Msg("Select a product first."); return; }
+                if (MsgYN("Remove '" + tName.Text + "' from this supplier's price list?\n(Existing purchase orders are not affected.)"))
+                { DatabaseHelper.DeleteSupplierProduct(editingId.Value); reload(); }
+            };
+
+            reload();
+            f.ShowDialog();
+        }
 
         void ShowSupplierDialog(int? suppId)
         {

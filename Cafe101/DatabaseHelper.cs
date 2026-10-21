@@ -170,6 +170,17 @@ namespace Cafe101
                       Notes NVARCHAR(500),
                       CreatedAt DATETIME NOT NULL DEFAULT GETDATE()
                   );",
+                @"IF NOT EXISTS (SELECT * FROM sys.tables WHERE name='SupplierProducts')
+                  CREATE TABLE SupplierProducts (
+                      ProductID INT IDENTITY(1,1) PRIMARY KEY,
+                      SupplierID INT NOT NULL REFERENCES Suppliers(SupplierID),
+                      ProductName NVARCHAR(100) NOT NULL,
+                      Unit NVARCHAR(20) NOT NULL DEFAULT 'each',
+                      UnitPrice DECIMAL(10,2) NOT NULL CHECK (UnitPrice >= 0),
+                      IsActive BIT NOT NULL DEFAULT 1,
+                      CreatedAt DATETIME NOT NULL DEFAULT GETDATE(),
+                      CONSTRAINT UQ_SupplierProducts UNIQUE (SupplierID, ProductName)
+                  );",
                 @"IF NOT EXISTS (SELECT 1 FROM Categories)
                   INSERT INTO Categories (Name,Description) VALUES
                   ('Breakfast','Morning meals'),('Drinks','Hot and cold beverages'),
@@ -213,6 +224,33 @@ namespace Cafe101
                   INSERT INTO Suppliers (CompanyName,ContactName,Phone,Email,Address)
                   VALUES ('Fresh Produce Co.','Thabo Nkosi','+27 11 555 0100','thabo@freshproduce.co.za','14 Industrial Rd, Johannesburg'),
                   ('SA Coffee Wholesalers','Priya Pillay','+27 21 555 0200','priya@sacoffee.co.za','8 Roastery Lane, Cape Town');",
+                @"IF NOT EXISTS (SELECT 1 FROM SupplierProducts)
+                  INSERT INTO SupplierProducts (SupplierID,ProductName,Unit,UnitPrice)
+                  SELECT s.SupplierID, v.ProductName, v.Unit, v.UnitPrice
+                  FROM (VALUES
+                    ('Fresh Produce Co.','Avocado','each',3.50),
+                    ('Fresh Produce Co.','Tomatoes','kg',22.00),
+                    ('Fresh Produce Co.','Baby Spinach','kg',48.00),
+                    ('Fresh Produce Co.','Cos Lettuce','each',14.00),
+                    ('Fresh Produce Co.','Lemons','kg',28.00),
+                    ('Fresh Produce Co.','Oranges (juicing)','kg',18.00),
+                    ('SA Coffee Wholesalers','Coffee Beans','kg',85.00),
+                    ('SA Coffee Wholesalers','Espresso Blend Beans','kg',95.00),
+                    ('SA Coffee Wholesalers','Decaf Beans','kg',98.00),
+                    ('SA Coffee Wholesalers','Hot Chocolate Powder','kg',72.00),
+                    ('SA Coffee Wholesalers','Cold Brew Concentrate','litre',120.00),
+                    ('Bakery Supplies Ltd','Croissants','each',4.20),
+                    ('Bakery Supplies Ltd','Cake Flour (12.5kg bag)','bag',165.00),
+                    ('Bakery Supplies Ltd','Sugar','kg',24.00),
+                    ('Bakery Supplies Ltd','Butter (500g)','block',62.00),
+                    ('Bakery Supplies Ltd','Muffin Mix (5kg)','bag',140.00),
+                    ('Dairy Direct','Full Cream Milk','litre',18.00),
+                    ('Dairy Direct','Fresh Cream','litre',65.00),
+                    ('Dairy Direct','Feta Cheese','kg',120.00),
+                    ('Dairy Direct','Cheddar Cheese','kg',110.00),
+                    ('Dairy Direct','Eggs (tray of 30)','tray',75.00)
+                  ) AS v(Supplier,ProductName,Unit,UnitPrice)
+                  JOIN Suppliers s ON s.CompanyName = v.Supplier;",
                 @"IF NOT EXISTS (SELECT 1 FROM Customers)
                   INSERT INTO Customers (FirstName,LastName,Email,Phone,Notes)
                   VALUES ('John','Doe','john.doe@email.com','0811234567','Regular - prefers window seat'),
@@ -575,7 +613,9 @@ namespace Cafe101
                          "ISNULL(Phone,'') AS Phone, ISNULL(Email,'') AS Email, ISNULL(Address,'') AS Address " +
                          "FROM Suppliers WHERE IsActive=1 ";
             if (!string.IsNullOrWhiteSpace(search))
-                sql += "AND (CompanyName LIKE @s OR ContactName LIKE @s OR Phone LIKE @s) ";
+                sql += "AND (CompanyName LIKE @s OR ContactName LIKE @s OR Phone LIKE @s " +
+                       "OR EXISTS (SELECT 1 FROM SupplierProducts sp WHERE sp.SupplierID=Suppliers.SupplierID " +
+                       "AND sp.IsActive=1 AND sp.ProductName LIKE @s)) ";
             sql += "ORDER BY CompanyName";
             return string.IsNullOrWhiteSpace(search) ? GetDataTable(sql)
                 : GetDataTable(sql, new SqlParameter("@s", "%" + search + "%"));
@@ -601,6 +641,53 @@ namespace Cafe101
         public static void DeleteSupplier(int id) =>
             ExecuteNonQuery("UPDATE Suppliers SET IsActive=0 WHERE SupplierID=@id", new SqlParameter("@id", id));
 
+        // ── SUPPLIER PRODUCTS ────────────────────────────────────
+        public static DataTable GetSupplierProducts(int supplierId, string search = null)
+        {
+            string sql = "SELECT ProductID, ProductName AS Product, Unit, UnitPrice AS [Unit Price] " +
+                         "FROM SupplierProducts WHERE SupplierID=@sid AND IsActive=1 ";
+            if (!string.IsNullOrWhiteSpace(search))
+                sql += "AND ProductName LIKE @s ";
+            sql += "ORDER BY ProductName";
+            return string.IsNullOrWhiteSpace(search)
+                ? GetDataTable(sql, new SqlParameter("@sid", supplierId))
+                : GetDataTable(sql, new SqlParameter("@sid", supplierId), new SqlParameter("@s", "%" + search.Trim() + "%"));
+        }
+
+        /// <summary>True if this supplier already has an active product with that name (optionally ignoring one product).</summary>
+        public static bool SupplierProductExists(int supplierId, string name, int? ignoreProductId = null)
+        {
+            object r = ExecuteScalar(
+                "SELECT COUNT(*) FROM SupplierProducts WHERE SupplierID=@sid AND ProductName=@n AND IsActive=1 " +
+                "AND (@ign IS NULL OR ProductID<>@ign)",
+                new SqlParameter("@sid", supplierId), new SqlParameter("@n", name),
+                new SqlParameter("@ign", ignoreProductId.HasValue ? (object)ignoreProductId.Value : DBNull.Value));
+            return Convert.ToInt32(r) > 0;
+        }
+
+        public static void AddSupplierProduct(int supplierId, string name, string unit, decimal price)
+        {
+            // Re-activate a previously removed product of the same name instead of violating the unique key
+            int n = ExecuteNonQuery(
+                "UPDATE SupplierProducts SET IsActive=1, Unit=@u, UnitPrice=@p WHERE SupplierID=@sid AND ProductName=@n AND IsActive=0",
+                new SqlParameter("@sid", supplierId), new SqlParameter("@n", name),
+                new SqlParameter("@u", unit), new SqlParameter("@p", price));
+            if (n > 0) return;
+            ExecuteNonQuery(
+                "INSERT INTO SupplierProducts (SupplierID,ProductName,Unit,UnitPrice) VALUES (@sid,@n,@u,@p)",
+                new SqlParameter("@sid", supplierId), new SqlParameter("@n", name),
+                new SqlParameter("@u", unit), new SqlParameter("@p", price));
+        }
+
+        public static void UpdateSupplierProduct(int productId, string name, string unit, decimal price) =>
+            ExecuteNonQuery(
+                "UPDATE SupplierProducts SET ProductName=@n, Unit=@u, UnitPrice=@p WHERE ProductID=@id",
+                new SqlParameter("@n", name), new SqlParameter("@u", unit),
+                new SqlParameter("@p", price), new SqlParameter("@id", productId));
+
+        public static void DeleteSupplierProduct(int productId) =>
+            ExecuteNonQuery("UPDATE SupplierProducts SET IsActive=0 WHERE ProductID=@id", new SqlParameter("@id", productId));
+
         // ── PURCHASE ORDERS ──────────────────────────────────────
         public static DataTable GetPurchaseOrders(string search = null)
         {
@@ -619,7 +706,8 @@ namespace Cafe101
             decimal? unitPrice, DateTime expectedDate, string notes) =>
             ExecuteNonQuery(
                 "INSERT INTO PurchaseOrders (SupplierID,ItemName,Quantity,UnitPrice,ExpectedDate,Notes) VALUES (@sid,@in,@qty,@up,@ed,@nt)",
-                new SqlParameter("@sid", supplierId), new SqlParameter("@in", itemName),
+                new SqlParameter("@sid", supplierId),
+                new SqlParameter("@in", itemName),
                 new SqlParameter("@qty", qty),
                 new SqlParameter("@up", unitPrice.HasValue ? (object)unitPrice.Value : DBNull.Value),
                 new SqlParameter("@ed", expectedDate.Date),
@@ -629,7 +717,8 @@ namespace Cafe101
             decimal? unitPrice, DateTime expectedDate, string notes) =>
             ExecuteNonQuery(
                 "UPDATE PurchaseOrders SET SupplierID=@sid,ItemName=@in,Quantity=@qty,UnitPrice=@up,ExpectedDate=@ed,Notes=@nt WHERE POID=@id",
-                new SqlParameter("@sid", supplierId), new SqlParameter("@in", itemName),
+                new SqlParameter("@sid", supplierId),
+                new SqlParameter("@in", itemName),
                 new SqlParameter("@qty", qty),
                 new SqlParameter("@up", unitPrice.HasValue ? (object)unitPrice.Value : DBNull.Value),
                 new SqlParameter("@ed", expectedDate.Date),
