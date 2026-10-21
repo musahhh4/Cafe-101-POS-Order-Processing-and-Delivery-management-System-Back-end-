@@ -414,6 +414,13 @@ namespace Cafe101
             BuildPOSTab(tabPOS);
             BuildCustomersTab(tabCustomers);
             BuildOrdersTab(tabOrders);
+
+            // WinForms docks the highest child index first. The tab control (Fill) must be docked LAST,
+            // otherwise it sits underneath the nav + status bars and its tab headers and the search
+            // box are hidden behind them.   index: nav (top) = 2, status bar = 1, tabs (Fill) = 0
+            _pnlMain.Controls.SetChildIndex(_tabMain, 0);
+            _pnlMain.Controls.SetChildIndex(statusBar, 1);
+            _pnlMain.Controls.SetChildIndex(nav, 2);
         }
 
         // ═════════════════════════════════════════════════════════
