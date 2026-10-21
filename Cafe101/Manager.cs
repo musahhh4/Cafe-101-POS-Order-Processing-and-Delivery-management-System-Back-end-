@@ -30,6 +30,9 @@ namespace Cafe101
         string _section = "overview";
         ToolTip _tip = new ToolTip { AutoPopDelay = 5000, InitialDelay = 400 };
 
+        EventHandler _menuSelHandler;   // row-click handler for the Menu tab
+        bool _menuBinding;              // true while the grid is being refilled
+
         // ─────────────────────────────────────────────────────────
         //  CONSTRUCTOR
         // ─────────────────────────────────────────────────────────
@@ -297,6 +300,13 @@ namespace Cafe101
             _section = section;
             ClearActionButtons();
             ClearSearchBoxes();
+
+            // Unhook the Menu tab's row-click handler when switching sections
+            if (_menuSelHandler != null)
+            {
+                _dgLeft.SelectionChanged -= _menuSelHandler;
+                _menuSelHandler = null;
+            }
 
             // Restore both grids to their proper parents
             _dgLeft.Visible = true;
@@ -755,19 +765,25 @@ namespace Cafe101
 
         void LoadMenuItems(string search = "")
         {
-            string sql =
-                "SELECT m.ItemID AS [ID], c.Name AS [Category], m.Name AS [Item], " +
-                "m.Price AS [Price R], m.StockQty AS [Stock], " +
-                "CASE WHEN m.StockQty=0 THEN 'Out of Stock' " +
-                "WHEN m.StockQty<=m.MinStockQty THEN 'Low Stock' ELSE 'OK' END AS [Status], " +
-                "CASE m.IsAvailable WHEN 1 THEN 'Yes' ELSE 'No' END AS [Available] " +
-                "FROM MenuItems m JOIN Categories c ON m.CategoryID=c.CategoryID ";
-            if (!string.IsNullOrWhiteSpace(search))
-                sql += "WHERE m.Name LIKE @s OR c.Name LIKE @s ";
-            sql += "ORDER BY c.Name, m.Name";
-            FillGrid(_dgLeft, string.IsNullOrWhiteSpace(search) ? DatabaseHelper.GetDataTable(sql)
-                : DatabaseHelper.GetDataTable(sql, new SqlParameter("@s", "%" + search + "%")));
-            ColourStock(_dgLeft);
+            _menuBinding = true;
+            try
+            {
+                string sql =
+                    "SELECT m.ItemID AS [ID], c.Name AS [Category], m.Name AS [Item], " +
+                    "m.Price AS [Price R], m.StockQty AS [Stock], " +
+                    "CASE WHEN m.StockQty=0 THEN 'Out of Stock' " +
+                    "WHEN m.StockQty<=m.MinStockQty THEN 'Low Stock' ELSE 'OK' END AS [Status], " +
+                    "CASE m.IsAvailable WHEN 1 THEN 'Yes' ELSE 'No' END AS [Available] " +
+                    "FROM MenuItems m JOIN Categories c ON m.CategoryID=c.CategoryID ";
+                if (!string.IsNullOrWhiteSpace(search))
+                    sql += "WHERE m.Name LIKE @s OR c.Name LIKE @s ";
+                sql += "ORDER BY c.Name, m.Name";
+                FillGrid(_dgLeft, string.IsNullOrWhiteSpace(search) ? DatabaseHelper.GetDataTable(sql)
+                    : DatabaseHelper.GetDataTable(sql, new SqlParameter("@s", "%" + search + "%")));
+                ColourStock(_dgLeft);
+                _dgLeft.ClearSelection();
+            }
+            finally { _menuBinding = false; }
         }
 
         // ─────────────────────────────────────────────────────────
@@ -859,11 +875,7 @@ namespace Cafe101
 
             int? editId = null;
 
-            var btnLoad = MakeEditBtn("✏  LOAD SELECTED FOR EDITING", Color.FromArgb(215, 205, 192), BrownDk);
-            _tip.SetToolTip(btnLoad, "Select a row in the left grid then click here to edit it");
-            pnl.Resize += (s, e) => btnLoad.Width = Math.Max(100, pnl.ClientSize.Width - 28);
-            inner.Controls.Add(btnLoad);
-
+            // ── Buttons (the "Load Selected for Editing" button is gone) ──
             var btnSave = MakeEditBtn("➕  ADD NEW ITEM", Green, Color.White);
             btnSave.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
             btnSave.Height = 42;
@@ -871,19 +883,40 @@ namespace Cafe101
             pnl.Resize += (s, e) => btnSave.Width = Math.Max(100, pnl.ClientSize.Width - 28);
             inner.Controls.Add(btnSave);
 
+            var btnNew = MakeEditBtn("✖  CLEAR / NEW ITEM", Color.FromArgb(215, 205, 192), BrownDk);
+            _tip.SetToolTip(btnNew, "Clear the form to add a brand new item");
+            pnl.Resize += (s, e) => btnNew.Width = Math.Max(100, pnl.ClientSize.Width - 28);
+            inner.Controls.Add(btnNew);
+
             var btnDel = MakeEditBtn("🗑  DELETE SELECTED", Red, Color.White);
             _tip.SetToolTip(btnDel, "Remove the selected item from the menu");
             pnl.Resize += (s, e) => btnDel.Width = Math.Max(100, pnl.ClientSize.Width - 28);
             inner.Controls.Add(btnDel);
 
-            btnLoad.Click += (s, e) => {
-                if (_dgLeft.SelectedRows.Count == 0) { ShowMsg(lblMsg, "Select a row in the left grid first.", true); return; }
-                int iid = Convert.ToInt32(_dgLeft.SelectedRows[0].Cells["ID"].Value);
+            // ── Helpers ───────────────────────────────────────────────
+            void ResetForm()
+            {
+                editId = null;
+                tName.Clear(); tDesc.Clear(); tPrice.Clear();
+                tStock.Text = "0"; tMin.Text = "5";
+                chkAvail.Checked = true;
+                if (cmbCat.Items.Count > 0) cmbCat.SelectedIndex = 0;
+                btnSave.Text = "➕  ADD NEW ITEM"; btnSave.BackColor = Green;
+            }
+
+            void LoadSelectedIntoForm()
+            {
+                if (_dgLeft.SelectedRows.Count == 0) return;
+                object idVal = _dgLeft.SelectedRows[0].Cells["ID"].Value;
+                if (idVal == null || idVal == DBNull.Value) return;
+
+                int iid = Convert.ToInt32(idVal);
                 var dt = DatabaseHelper.GetDataTable(
                     "SELECT m.*, c.Name AS CatName FROM MenuItems m " +
                     "JOIN Categories c ON m.CategoryID=c.CategoryID WHERE m.ItemID=@id",
                     new SqlParameter("@id", iid));
                 if (dt.Rows.Count == 0) return;
+
                 var row = dt.Rows[0];
                 editId = iid;
                 tName.Text = row["Name"].ToString();
@@ -897,32 +930,51 @@ namespace Cafe101
                     if (((CatItem)cmbCat.Items[i]).Name == cn) { cmbCat.SelectedIndex = i; break; }
                 btnSave.Text = "💾  SAVE CHANGES"; btnSave.BackColor = Blue;
                 ShowMsg(lblMsg, "Editing: " + tName.Text, false);
+            }
+
+            // ── Real-time: clicking (or arrowing to) a row fills the form ──
+            _menuSelHandler = (s, e) =>
+            {
+                if (_menuBinding) return;
+                try { LoadSelectedIntoForm(); } catch { }
+            };
+            _dgLeft.SelectionChanged += _menuSelHandler;
+
+            // ── Button handlers ───────────────────────────────────────
+            btnNew.Click += (s, e) =>
+            {
+                ResetForm();
+                _dgLeft.ClearSelection();
+                lblMsg.Visible = false;
             };
 
-            btnSave.Click += (s, e) => {
+            btnSave.Click += (s, e) =>
+            {
                 if (string.IsNullOrWhiteSpace(tName.Text)) { ShowMsg(lblMsg, "Item name is required.", true); return; }
                 if (!decimal.TryParse(tPrice.Text, out decimal price) || price < 0) { ShowMsg(lblMsg, "Enter a valid price (e.g. 45.00).", true); return; }
                 if (!int.TryParse(tStock.Text, out int stock) || stock < 0) { ShowMsg(lblMsg, "Enter a valid stock quantity.", true); return; }
                 if (!int.TryParse(tMin.Text, out int min) || min < 0) { ShowMsg(lblMsg, "Enter a valid minimum stock.", true); return; }
                 var sel = (CatItem)cmbCat.SelectedItem;
+                string savedName = tName.Text.Trim();
                 if (editId.HasValue)
-                    DatabaseHelper.UpdateMenuItem(editId.Value, tName.Text.Trim(), tDesc.Text.Trim(), price, stock, min, chkAvail.Checked);
+                    DatabaseHelper.UpdateMenuItem(editId.Value, savedName, tDesc.Text.Trim(), price, stock, min, chkAvail.Checked);
                 else
-                    DatabaseHelper.AddMenuItem(sel.Id, tName.Text.Trim(), tDesc.Text.Trim(), price, stock, min);
-                ShowMsg(lblMsg, "✔  Saved: " + tName.Text, false);
+                    DatabaseHelper.AddMenuItem(sel.Id, savedName, tDesc.Text.Trim(), price, stock, min);
                 LoadMenuItems();
-                editId = null; tName.Clear(); tDesc.Clear(); tPrice.Clear();
-                tStock.Text = "0"; tMin.Text = "5";
-                btnSave.Text = "➕  ADD NEW ITEM"; btnSave.BackColor = Green;
+                ResetForm();
+                ShowMsg(lblMsg, "✔  Saved: " + savedName, false);
             };
 
-            btnDel.Click += (s, e) => {
+            btnDel.Click += (s, e) =>
+            {
                 if (_dgLeft.SelectedRows.Count == 0) { ShowMsg(lblMsg, "Select an item from the left grid.", true); return; }
                 string nm = _dgLeft.SelectedRows[0].Cells["Item"].Value?.ToString();
                 int iid = Convert.ToInt32(_dgLeft.SelectedRows[0].Cells["ID"].Value);
                 if (MsgYN("Remove '" + nm + "' from the menu?"))
                 {
-                    DatabaseHelper.DeleteMenuItem(iid); LoadMenuItems();
+                    DatabaseHelper.DeleteMenuItem(iid);
+                    LoadMenuItems();
+                    ResetForm();
                     ShowMsg(lblMsg, "✔  Removed.", false);
                 }
             };
