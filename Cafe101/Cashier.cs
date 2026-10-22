@@ -41,10 +41,24 @@ namespace Cafe101
         TextBox _txtCustPick;
         Label _lblCustHint, _lblCartCustomer;
         bool _customerChosen = false;
+
+        // Two-step order panel: 1) item list  2) checkout
+        Panel _pnlCartStep, _pnlCheckout;
+        Label _lblCartTitle, _lblStep1Sub;
+        Button _btnNext;
+        ListBox _lstSummary;
         const string CustPickPlaceholder = "🔍   Search customer by name, phone or email...";
 
         // Lets every product card re-grey itself when the cart changes
         readonly Dictionary<int, Action> _cardRefresh = new Dictionary<int, Action>();
+
+        // Performance helpers for the product grid
+        readonly Dictionary<string, Image> _imgCache = new Dictionary<string, Image>();   // decoded photos, built once
+        string _menuSearch = "";                                                           // current menu-search text
+
+        // Double-buffered panels stop the product grid flickering while it scrolls/repaints
+        class BufferedPanel : Panel { public BufferedPanel() { DoubleBuffered = true; ResizeRedraw = false; } }
+        class BufferedFlow : FlowLayoutPanel { public BufferedFlow() { DoubleBuffered = true; } }
 
         // ── Controls ─────────────────────────────────────────────
         Panel _pnlLanding, _pnlMain;
@@ -415,9 +429,9 @@ namespace Cafe101
             BuildCustomersTab(tabCustomers);
             BuildOrdersTab(tabOrders);
 
-            // WinForms docks the highest child index first. The tab control (Fill) must be docked LAST,
-            // otherwise it sits underneath the nav + status bars and its tab headers and the search
-            // box are hidden behind them.   index: nav (top) = 2, status bar = 1, tabs (Fill) = 0
+            // WinForms docks the LAST control in the collection first. The tab area (Fill) must dock last,
+            // otherwise it stretches underneath the nav + status bars and hides the top ~80px of the POS
+            // page (the menu search bar). Order: [tabs, statusBar, nav]  =>  nav docks first, tabs last.
             _pnlMain.Controls.SetChildIndex(_tabMain, 0);
             _pnlMain.Controls.SetChildIndex(statusBar, 1);
             _pnlMain.Controls.SetChildIndex(nav, 2);
@@ -457,7 +471,13 @@ namespace Cafe101
             _tip.SetToolTip(search, "Type to search menu items by name");
             search.GotFocus += (s, e) => { if (search.Text.StartsWith("🔍")) { search.Text = ""; search.ForeColor = Color.Black; } };
             search.LostFocus += (s, e) => { if (string.IsNullOrEmpty(search.Text)) { search.Text = "🔍   Search menu items..."; search.ForeColor = Color.FromArgb(160, 140, 120); } };
-            search.TextChanged += (s, e) => RenderProducts(search.Text.StartsWith("🔍") ? "" : search.Text);
+            // Debounced: wait until the cashier pauses typing instead of rebuilding every card per keystroke
+            var searchTimer = new System.Windows.Forms.Timer { Interval = 250 };
+            searchTimer.Tick += (s, e) => { searchTimer.Stop(); RenderProducts(_menuSearch); };
+            search.TextChanged += (s, e) => {
+                _menuSearch = search.Text.StartsWith("🔍") ? "" : search.Text.Trim();
+                searchTimer.Stop(); searchTimer.Start();
+            };
 
             // Category strip — horizontal row of buttons below search
             _pnlCategories = new Panel
@@ -487,30 +507,30 @@ namespace Cafe101
             // Fill controls first, then Top/Bottom so they claim space first
             // Footer (Bottom) → Grid (Fill) → Header (Top) added last = appears at top
 
-            // ── Footer (Bottom — fixed height, scrollable so cart grid is never squeezed) ──
-            // Outer scroll container
-            var footerScroll = new Panel
+            // ── Checkout page (step 2) — fills the whole cart column, scrolls if the window is short ──
+            _pnlCheckout = new Panel
             {
-                Dock = DockStyle.Bottom,
-                Height = 420,
+                Dock = DockStyle.Fill,
                 BackColor = Color.FromArgb(252, 249, 245),
-                AutoScroll = true
+                AutoScroll = true,
+                Visible = false
             };
-            footerScroll.Paint += (s, e) => { using (var p = new Pen(Color.FromArgb(220, 210, 200))) e.Graphics.DrawLine(p, 0, 0, footerScroll.Width, 0); };
-            // Inner panel holds all controls at absolute positions — scroll works on this
             var footerInner = new Panel
             {
                 Location = new Point(0, 0),
-                Width = footerScroll.Width,
-                Height = 560,
+                Width = _pnlCheckout.Width,
+                Height = 700,
                 BackColor = Color.FromArgb(252, 249, 245)
             };
-            footerScroll.Controls.Add(footerInner);
-            footerScroll.Resize += (s, e) => footerInner.Width = footerScroll.Width;
+            _pnlCheckout.Controls.Add(footerInner);
+            _pnlCheckout.Resize += (s, e) => footerInner.Width = _pnlCheckout.ClientSize.Width;
             BuildFooter(footerInner);
-            parent.Controls.Add(footerScroll);
+            parent.Controls.Add(_pnlCheckout);
 
-            // ── Grid (Fill — add second) ──────────────────────────
+            // ── Item list page (step 1) ───────────────────────────
+            _pnlCartStep = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
+            parent.Controls.Add(_pnlCartStep);
+
             _dgCart = new DataGridView
             {
                 Dock = DockStyle.Fill,
@@ -523,18 +543,20 @@ namespace Cafe101
                 BorderStyle = BorderStyle.None,
                 Font = new Font("Segoe UI", 10f),
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-                ColumnHeadersHeight = 32,
-                RowTemplate = { Height = 32 }
+                ColumnHeadersHeight = 34,
+                RowTemplate = { Height = 40 }
             };
             _dgCart.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
             {
                 BackColor = Color.FromArgb(245, 240, 235),
                 ForeColor = Color.FromArgb(80, 60, 40),
+                SelectionBackColor = Color.FromArgb(245, 240, 235),
+                SelectionForeColor = Color.FromArgb(80, 60, 40),
                 Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
             };
             _dgCart.EnableHeadersVisualStyles = false;
-            _dgCart.DefaultCellStyle.SelectionBackColor = Color.FromArgb(42, 110, 95);
-            _dgCart.DefaultCellStyle.SelectionForeColor = Color.White;
+            _dgCart.DefaultCellStyle.SelectionBackColor = Color.FromArgb(250, 238, 220);
+            _dgCart.DefaultCellStyle.SelectionForeColor = Color.FromArgb(55, 40, 25);
 
             DataGridViewButtonColumn BtnCol(string name, string text) => new DataGridViewButtonColumn
             {
@@ -590,25 +612,165 @@ namespace Cafe101
             ctx.Items.Add("➖  Decrease Qty").Click += (s, e) => { if (_dgCart.SelectedRows.Count > 0) ChangeQtyAt(_dgCart.SelectedRows[0].Index, -1); };
             ctx.Items.Add("🗑  Remove Item").Click += (s, e) => { if (_dgCart.SelectedRows.Count > 0) { _cart.RemoveAt(_dgCart.SelectedRows[0].Index); RefreshCart(); } };
             _dgCart.ContextMenuStrip = ctx;
-            parent.Controls.Add(_dgCart);
+            _pnlCartStep.Controls.Add(_dgCart);
+
+            // ── Step-1 bottom bar: subtotal, NEXT, clear ──────────
+            var bar = new Panel { Dock = DockStyle.Bottom, Height = 172, BackColor = Color.FromArgb(252, 249, 245) };
+            bar.Paint += (s, e) => { using (var pn = new Pen(Color.FromArgb(220, 210, 200))) e.Graphics.DrawLine(pn, 0, 0, bar.Width, 0); };
+
+            var lblSubCap = new Label
+            {
+                Text = "Subtotal (items):",
+                AutoSize = true,
+                Location = new Point(12, 14),
+                Font = new Font("Segoe UI", 10f),
+                ForeColor = Color.FromArgb(100, 80, 60)
+            };
+            _lblStep1Sub = new Label
+            {
+                Text = "R 0.00",
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleRight,
+                Size = new Size(140, 24),
+                Font = new Font("Segoe UI", 13f, FontStyle.Bold),
+                ForeColor = Brown
+            };
+            var lblHint = new Label
+            {
+                Text = "VAT, add-ons, customer, payment and delivery are set on the next step.",
+                AutoSize = false,
+                Size = new Size(350, 32),
+                Location = new Point(12, 42),
+                Font = new Font("Segoe UI", 8.5f),
+                ForeColor = Color.FromArgb(130, 115, 100)
+            };
+
+            _btnNext = new Button
+            {
+                Text = "Next  ➜",
+                Height = 50,
+                Location = new Point(12, 80),
+                BackColor = Green,
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 13f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _btnNext.FlatAppearance.BorderSize = 0;
+            _btnNext.Click += (s, e) => ShowCheckoutStep();
+
+            var btnClear = new Button
+            {
+                Text = "🗑  Clear Order",
+                Height = 32,
+                Location = new Point(12, 134),
+                BackColor = Color.FromArgb(210, 70, 55),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnClear.FlatAppearance.BorderSize = 0;
+            btnClear.Click += (s, e) => ClearOrder();
+
+            bar.Controls.AddRange(new Control[] { lblSubCap, _lblStep1Sub, lblHint, _btnNext, btnClear });
+            Action layoutBar = () => {
+                int w = Math.Max(200, bar.Width - 24);
+                _lblStep1Sub.Location = new Point(bar.Width - 12 - _lblStep1Sub.Width, 10);
+                lblHint.Width = w; _btnNext.Width = w; btnClear.Width = w;
+            };
+            bar.Resize += (s, e) => layoutBar();
+            layoutBar();
+            _pnlCartStep.Controls.Add(bar);
 
             // ── Header (Top — add LAST = docks above everything) ──
             var hdr = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = BrownDark };
-            hdr.Controls.Add(new Label
+            _lblCartTitle = new Label
             {
                 Text = "🛒  Current Order",
                 Font = new Font("Segoe UI", 12f, FontStyle.Bold),
                 ForeColor = Color.White,
                 AutoSize = true,
                 Location = new Point(12, 12)
-            });
+            };
+            hdr.Controls.Add(_lblCartTitle);
             parent.Controls.Add(hdr);
+        }
+
+        // ── Step switching ────────────────────────────────────────
+        void ShowCartStep()
+        {
+            if (_pnlCartStep == null) return;
+            _pnlCheckout.Visible = false;
+            _pnlCartStep.Visible = true;
+            _lblCartTitle.Text = "🛒  Current Order";
+        }
+
+        void ShowCheckoutStep()
+        {
+            if (_cart.Count == 0) { SetStatus("⚠  Add at least one item before continuing", true); return; }
+            RefreshCart();
+            _pnlCartStep.Visible = false;
+            _pnlCheckout.Visible = true;
+            _pnlCheckout.AutoScrollPosition = new Point(0, 0);
+            _lblCartTitle.Text = "🧾  Checkout";
+            SetStatus("Review the order, choose order type & payment, then press PLACE ORDER", false);
+        }
+
+        void ClearOrder()
+        {
+            if (_cart.Count > 0 &&
+                MessageBox.Show("Remove all items and start over?", "Clear Order",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            _cart.Clear();
+            foreach (var (cb, _) in _sidesControls) cb.Checked = false;
+            RefreshCart(); ResetOrderForm();
+            ShowCartStep();
+            SetStatus("Order cleared — ready for next customer.", false);
+            _customerChosen = false; ShowCustomerSelect();
         }
 
         // ── Order footer ──────────────────────────────────────────
         void BuildFooter(Panel f)
         {
-            int y = 8; int lx = 12; int fw = 364;
+            int y = 8; int lx = 12; int fw = 334;   // fits the 390px column even with a vertical scrollbar
+
+            // ── Back to the item list ─────────────────────────────
+            var btnBack = new Button
+            {
+                Text = "◀  Back to items",
+                Location = new Point(lx, y),
+                Size = new Size(fw, 36),
+                BackColor = Color.FromArgb(240, 232, 222),
+                ForeColor = BrownDark,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnBack.FlatAppearance.BorderSize = 0;
+            btnBack.Click += (s, e) => ShowCartStep();
+            f.Controls.Add(btnBack); y += 44;
+
+            // ── Read-only order summary ───────────────────────────
+            f.Controls.Add(new Label
+            {
+                Text = "Order summary:",
+                Location = new Point(lx, y),
+                AutoSize = true,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(80, 60, 40)
+            }); y += 18;
+            _lstSummary = new ListBox
+            {
+                Location = new Point(lx, y),
+                Size = new Size(fw, 76),
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Segoe UI", 9.5f),
+                BackColor = Color.White,
+                SelectionMode = SelectionMode.None,
+                IntegralHeight = false
+            };
+            f.Controls.Add(_lstSummary); y += 84;
 
             // ── Customer (chosen on the customer dashboard) ───────
             f.Controls.Add(new Label
@@ -729,7 +891,7 @@ namespace Cafe101
                     ForeColor = Color.FromArgb(60, 45, 30)
                 };
                 if (i < 3) { cb.Location = new Point(lx, c1y); c1y += 20; }
-                else { cb.Location = new Point(lx + 188, c2y); c2y += 20; }
+                else { cb.Location = new Point(lx + 172, c2y); c2y += 20; }
                 cb.CheckedChanged += (s, e) => RefreshCart();
                 f.Controls.Add(cb);
                 _sidesControls.Add((cb, sidePrices[i]));
@@ -749,7 +911,7 @@ namespace Cafe101
             f.Controls.Add(new Label
             {
                 Text = "Payment:",
-                Location = new Point(lx + 188, y),
+                Location = new Point(lx + 172, y),
                 AutoSize = true,
                 Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(80, 60, 40)
@@ -758,7 +920,7 @@ namespace Cafe101
             _cmbOrderType = new ComboBox
             {
                 Location = new Point(lx, y),
-                Size = new Size(170, 26),
+                Size = new Size(158, 26),
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Segoe UI", 9.5f)
             };
@@ -767,8 +929,8 @@ namespace Cafe101
 
             _cmbPayment = new ComboBox
             {
-                Location = new Point(lx + 188, y),
-                Size = new Size(fw - 188, 26),
+                Location = new Point(lx + 172, y),
+                Size = new Size(fw - 172, 26),
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Font = new Font("Segoe UI", 9.5f)
             };
@@ -843,27 +1005,7 @@ namespace Cafe101
             f.Controls.Add(btnPlace);
             y += 50;
 
-            // ── Clear Order ───────────────────────────────────────
-            var btnClear = new Button
-            {
-                Text = "🗑  Clear Order",
-                Location = new Point(lx, y),
-                Size = new Size(fw, 44),
-                BackColor = Color.FromArgb(210, 70, 55),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 12f, FontStyle.Bold),
-                Cursor = Cursors.Hand
-            };
-            btnClear.FlatAppearance.BorderSize = 0;
-            btnClear.Click += (s, e) => {
-                _cart.Clear();
-                foreach (var (cb, _) in _sidesControls) cb.Checked = false;
-                RefreshCart(); ResetOrderForm();
-                SetStatus("Order cleared — ready for next customer.", false);
-                _customerChosen = false; ShowCustomerSelect();
-            };
-            f.Controls.Add(btnClear);
+            f.Height = y + 8;   // inner page height = content height (scrolls if window is short)
 
             // ── Toggle delivery visibility — zero position changes ──
             void RefreshDelivery()
@@ -1190,34 +1332,14 @@ namespace Cafe101
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             tab.Controls.Add(layout);
 
-            // Header cell: title on the left, search box filling the rest
-            const string OrdSearchHint = "🔍   Search by order #, customer, status or payment...";
-            var ordHdr = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
-            var ordSearchHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 8, 10, 6) };
-            var txtOrdSearch = new TextBox
-            {
-                Dock = DockStyle.Fill,
-                Font = new Font("Segoe UI", 11f),
-                BorderStyle = BorderStyle.FixedSingle,
-                BackColor = Color.White,
-                Text = OrdSearchHint,
-                ForeColor = Color.Gray
-            };
-            _tip.SetToolTip(txtOrdSearch, "Filter today's orders as you type");
-            txtOrdSearch.GotFocus += (s, e) => { if (txtOrdSearch.ForeColor == Color.Gray) { txtOrdSearch.Text = ""; txtOrdSearch.ForeColor = Color.Black; } };
-            txtOrdSearch.LostFocus += (s, e) => { if (string.IsNullOrWhiteSpace(txtOrdSearch.Text)) { txtOrdSearch.ForeColor = Color.Gray; txtOrdSearch.Text = OrdSearchHint; } };
-            ordSearchHost.Controls.Add(txtOrdSearch);
-            ordHdr.Controls.Add(ordSearchHost);   // Fill first, then Left, so the title sits at the left edge
-            ordHdr.Controls.Add(new Label
+            layout.Controls.Add(new Label
             {
                 Text = "Today's Orders",
-                Dock = DockStyle.Left,
-                Width = 150,
+                Dock = DockStyle.Fill,
                 Font = new Font("Segoe UI", 12f, FontStyle.Bold),
                 ForeColor = BrownDark,
                 TextAlign = ContentAlignment.MiddleLeft
-            });
-            layout.Controls.Add(ordHdr, 0, 0);
+            }, 0, 0);
             layout.Controls.Add(new Label
             {
                 Text = "Order Items (click a row →)",
@@ -1242,29 +1364,13 @@ namespace Cafe101
             layout.Controls.Add(dgOrders, 0, 1);
             layout.Controls.Add(dgItems, 1, 1);
 
-            DataTable ordersDt = null;
-            Action applyOrderFilter = () => {
-                if (ordersDt == null) return;
-                string q = txtOrdSearch.ForeColor == Color.Gray ? "" : txtOrdSearch.Text.Trim();
-                string filter = "";
-                if (q.Length > 0)
-                {
-                    // escape quote and LIKE wildcards so odd characters can't break the filter
-                    string e = q.Replace("'", "''").Replace("[", "[[]").Replace("%", "[%]").Replace("*", "[*]");
-                    filter = "Convert(OrderID,'System.String') LIKE '%" + e + "%' OR Customer LIKE '%" + e + "%' " +
-                             "OR Status LIKE '%" + e + "%' OR Type LIKE '%" + e + "%' OR Payment LIKE '%" + e + "%'";
-                }
-                var dv = ordersDt.DefaultView;
-                dv.RowFilter = filter;
-                dgOrders.DataSource = dv;
+            Action reload = () => {
+                var dt = DatabaseHelper.GetOrdersByStatus(null, DateTime.Today);
+                dgOrders.DataSource = dt;
+                // Rename columns for display
                 if (dgOrders.Columns["#"] != null) dgOrders.Columns["#"].HeaderText = "Order #";
                 ColourStatus(dgOrders);
             };
-            Action reload = () => {
-                ordersDt = DatabaseHelper.GetOrdersByStatus(null, DateTime.Today);
-                applyOrderFilter();
-            };
-            txtOrdSearch.TextChanged += (s, e) => { if (txtOrdSearch.ForeColor != Color.Gray) applyOrderFilter(); };
             reload();
 
             dgOrders.SelectionChanged += (s, e) => {
@@ -1348,7 +1454,7 @@ namespace Cafe101
             _allProducts.Clear();
             try { var dt = DatabaseHelper.GetMenuItems(); foreach (DataRow r in dt.Rows) _allProducts.Add(r); } catch { }
             BuildCategoryButtons();
-            RenderProducts("");
+            RenderProducts(_menuSearch);
         }
 
         void BuildCategoryButtons()
@@ -1385,7 +1491,7 @@ namespace Cafe101
                     Cursor = Cursors.Hand
                 };
                 btn.FlatAppearance.BorderSize = 0;
-                btn.Click += (s, e) => { _selectedCategory = catId; BuildCategoryButtons(); RenderProducts(""); };
+                btn.Click += (s, e) => { _selectedCategory = catId; BuildCategoryButtons(); RenderProducts(_menuSearch); };
                 flow.Controls.Add(btn);
             }
 
@@ -1395,9 +1501,15 @@ namespace Cafe101
         void RenderProducts(string search)
         {
             if (_pnlProducts == null) return;
+
+            // Dispose the old cards — Controls.Clear() alone leaks window/GDI handles and makes the app slower each time
+            var old = _pnlProducts.Controls.Cast<Control>().ToList();
+            _pnlProducts.SuspendLayout();
             _pnlProducts.Controls.Clear();
+            foreach (var oc in old) oc.Dispose();
             _cardRefresh.Clear();
-            var flow = new FlowLayoutPanel
+
+            var flow = new BufferedFlow
             {
                 Dock = DockStyle.Fill,
                 AutoScroll = true,
@@ -1405,24 +1517,27 @@ namespace Cafe101
                 Padding = new Padding(4)
             };
             _pnlProducts.Controls.Add(flow);
+            _pnlProducts.ResumeLayout(true);
 
-            var rows = _allProducts.Where(r => {
-                bool catOk = true;
-                if (_selectedCategory != 0)
+            // Category comes straight from the loaded row — no database query per product
+            bool InCategory(DataRow r)
+            {
+                if (_selectedCategory == 0) return true;
+                if (r.Table.Columns.Contains("CategoryID"))
+                    return Convert.ToInt32(r["CategoryID"]) == _selectedCategory;
+                try
                 {
-                    try
-                    {
-                        int cid = Convert.ToInt32(DatabaseHelper.ExecuteScalar(
-                            "SELECT CategoryID FROM MenuItems WHERE ItemID=@id",
-                            new SqlParameter("@id", Convert.ToInt32(r["ItemID"]))));
-                        catOk = cid == _selectedCategory;
-                    }
-                    catch { catOk = false; }
+                    return Convert.ToInt32(DatabaseHelper.ExecuteScalar(
+                        "SELECT CategoryID FROM MenuItems WHERE ItemID=@id",
+                        new SqlParameter("@id", Convert.ToInt32(r["ItemID"])))) == _selectedCategory;
                 }
-                bool srch = string.IsNullOrEmpty(search) ||
-                            r["Name"].ToString().IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0;
-                return catOk && srch;
-            }).ToList();
+                catch { return false; }
+            }
+
+            var rows = _allProducts.Where(r =>
+                InCategory(r) &&
+                (string.IsNullOrEmpty(search) ||
+                 r["Name"].ToString().IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
 
             if (rows.Count == 0)
             {
@@ -1433,9 +1548,13 @@ namespace Cafe101
                     ForeColor = Color.FromArgb(150, 130, 110),
                     AutoSize = true,
                     Margin = new Padding(20)
-                }); return;
+                });
+                return;
             }
-            foreach (var row in rows) flow.Controls.Add(MakeProductCard(row));
+
+            flow.SuspendLayout();
+            flow.Controls.AddRange(rows.Select(MakeProductCard).Cast<Control>().ToArray());
+            flow.ResumeLayout(true);
         }
 
         // ═════════════════════════════════════════════════════════
@@ -2028,9 +2147,13 @@ namespace Cafe101
             // Load real photo once, cover-cropped to photo area dimensions
             const int PHOTO_W = 190, PHOTO_H = 110;
             Image photo = null;
-            try { photo = LoadEmbeddedImage(name, PHOTO_W, PHOTO_H); } catch { photo = null; }
+            if (!_imgCache.TryGetValue(name, out photo))
+            {          // decode + resize each photo only once
+                try { photo = LoadEmbeddedImage(name, PHOTO_W, PHOTO_H); } catch { photo = null; }
+                _imgCache[name] = photo;
+            }
 
-            var card = new Panel
+            var card = new BufferedPanel
             {
                 Size = new Size(190, 228),
                 BackColor = avail ? Color.White : Color.FromArgb(245, 242, 240),
@@ -2059,7 +2182,8 @@ namespace Cafe101
 
                     // If unavailable, apply grey tint over the real photo
                     if (!avail)
-                        g.FillRectangle(new SolidBrush(Color.FromArgb(115, 220, 216, 212)), photoRect);
+                        using (var tintBr = new SolidBrush(Color.FromArgb(115, 220, 216, 212)))
+                            g.FillRectangle(tintBr, photoRect);
                 }
                 else
                 {
@@ -2077,7 +2201,8 @@ namespace Cafe101
                         g.FillRectangle(bg, photoRect);
 
                     // Thin accent bar at top of placeholder
-                    g.FillRectangle(new SolidBrush(Color.FromArgb(avail ? 180 : 100, accent)), 0, 0, PHOTO_W, 4);
+                    using (var barBr = new SolidBrush(Color.FromArgb(avail ? 180 : 100, accent)))
+                        g.FillRectangle(barBr, 0, 0, PHOTO_W, 4);
 
                     // Category name centred in placeholder — clean, minimal
                     string catLabel = cat == "Drinks" ? "BEVERAGES" :
@@ -2099,7 +2224,8 @@ namespace Cafe101
                     g.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
 
                 // ── Accent strip at very top (4 px, same colour as category) ──
-                g.FillRectangle(new SolidBrush(Color.FromArgb(avail ? 255 : 160, accent)), 0, 0, card.Width, 4);
+                using (var stripBr = new SolidBrush(Color.FromArgb(avail ? 255 : 160, accent)))
+                    g.FillRectangle(stripBr, 0, 0, card.Width, 4);
             };
 
             // ── Item name ────────────────────────────────────────────────
@@ -2141,10 +2267,13 @@ namespace Cafe101
 
             // Re-evaluates the card against what is ALREADY in the cart:
             // once every unit in stock is in the order, the card goes grey and can't be clicked.
+            int lastLeft = int.MinValue;
             Action refresh = () =>
             {
                 int inCart = _cart.Find(l => l.ItemID == id)?.Quantity ?? 0;
                 int left = stock - inCart;
+                if (left == lastLeft) return;          // nothing changed for this card — skip the repaint
+                lastLeft = left;
                 avail = left > 0;
 
                 card.Cursor = avail ? Cursors.Hand : Cursors.Default;
@@ -2230,6 +2359,14 @@ namespace Cafe101
                 bool atMin = item.Quantity <= 1;
                 minus.Style.ForeColor = minus.Style.SelectionForeColor = atMin ? Color.FromArgb(165, 160, 155) : BrownDark;
             }
+            if (_lblStep1Sub != null) _lblStep1Sub.Text = $"R {sub:N2}";
+            if (_btnNext != null) { _btnNext.Enabled = _cart.Count > 0; _btnNext.BackColor = _cart.Count > 0 ? Green : Color.FromArgb(185, 180, 175); }
+            if (_lstSummary != null)
+            {
+                _lstSummary.BeginUpdate(); _lstSummary.Items.Clear();
+                foreach (var it in _cart) _lstSummary.Items.Add($"{it.Quantity} ×  {it.Name}   —   R {it.Subtotal:N2}");
+                _lstSummary.EndUpdate();
+            }
             decimal sidesSub = 0;
             foreach (var (cb, pr) in _sidesControls) if (cb.Checked) sidesSub += pr;
             sub += sidesSub;
@@ -2260,6 +2397,7 @@ namespace Cafe101
             }
             if (msgs.Count == 0) return true;
             LoadProducts(); RefreshCart();
+            if (_cart.Count == 0) ShowCartStep();
             MessageBox.Show("Stock has changed since these items were added:\n\n" + string.Join("\n", msgs) +
                 "\n\nThe order has been updated. Please review it and press PLACE ORDER again.",
                 "Stock updated", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -2379,6 +2517,7 @@ namespace Cafe101
                 foreach (var (cb, _) in _sidesControls) cb.Checked = false;
                 RefreshCart(); ResetOrderForm();
                 LoadProducts();                       // pull fresh stock levels into the product cards
+                ShowCartStep();
                 _customerChosen = false;              // next order starts at the customer dashboard
                 ShowCustomerSelect();
                 // Auto-refresh Today's Orders tab
@@ -2887,6 +3026,7 @@ namespace Cafe101
             for (int i = 0; i < _cmbCustDropdown.Items.Count; i++)
                 if (_cmbCustDropdown.Items[i] is CustItem ci && ci.Id == customerId) { _cmbCustDropdown.SelectedIndex = i; break; }
             UpdateCustomerBanner();
+            if (_cart.Count == 0) ShowCartStep();
             OpenMain(0);
             string who = _lblCartCustomer?.Text?.Replace("👤", "").Trim() ?? "";
             SetStatus($"Order for {who}  —  click any product to add it", false);

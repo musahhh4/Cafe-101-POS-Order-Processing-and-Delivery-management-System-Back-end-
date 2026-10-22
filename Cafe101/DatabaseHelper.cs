@@ -422,7 +422,7 @@ namespace Cafe101
         // ── MENU ─────────────────────────────────────────────────
         public static DataTable GetMenuItems(int? categoryId = null)
         {
-            string sql = "SELECT m.ItemID, c.Name AS Category, m.Name, m.Description, " +
+            string sql = "SELECT m.ItemID, m.CategoryID, c.Name AS Category, m.Name, m.Description, "+
                          "m.Price, m.StockQty, m.MinStockQty FROM MenuItems m " +
                          "JOIN Categories c ON m.CategoryID=c.CategoryID WHERE m.IsAvailable=1 " +
                          (categoryId.HasValue ? "AND m.CategoryID=@cid " : "") + "ORDER BY c.Name, m.Name";
