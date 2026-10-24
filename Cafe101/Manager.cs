@@ -994,7 +994,7 @@ namespace Cafe101
                     "SELECT COUNT(*) FROM Orders WHERE CAST(CreatedAt AS DATE)=CAST(GETDATE() AS DATE)").ToString();
                 object rev = DatabaseHelper.ExecuteScalar(
                     "SELECT ISNULL(SUM(TotalAmount),0) FROM Orders " +
-                    "WHERE CAST(CreatedAt AS DATE)=CAST(GETDATE() AS DATE) AND PaymentStatus='Paid'");
+                    "WHERE CAST(CreatedAt AS DATE)=CAST(GETDATE() AS DATE) AND Status<>'Cancelled'");
                 _lblRevenue.Text = "R " + Convert.ToDecimal(rev).ToString("N0");
                 _lblPending.Text = DatabaseHelper.ExecuteScalar(
                     "SELECT COUNT(*) FROM Orders WHERE Status IN ('Pending','Preparing')").ToString();

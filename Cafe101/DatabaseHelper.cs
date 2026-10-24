@@ -422,7 +422,7 @@ namespace Cafe101
         // ── MENU ─────────────────────────────────────────────────
         public static DataTable GetMenuItems(int? categoryId = null)
         {
-            string sql = "SELECT m.ItemID, m.CategoryID, c.Name AS Category, m.Name, m.Description, "+
+            string sql = "SELECT m.ItemID, m.CategoryID, c.Name AS Category, m.Name, m.Description, " +
                          "m.Price, m.StockQty, m.MinStockQty FROM MenuItems m " +
                          "JOIN Categories c ON m.CategoryID=c.CategoryID WHERE m.IsAvailable=1 " +
                          (categoryId.HasValue ? "AND m.CategoryID=@cid " : "") + "ORDER BY c.Name, m.Name";
@@ -741,29 +741,30 @@ namespace Cafe101
         // ── REPORTS ──────────────────────────────────────────────
         public static DataTable GetDailySummary(DateTime date) =>
             GetDataTable(
-                "SELECT COUNT(*) AS TotalOrders, ISNULL(SUM(TotalAmount),0) AS TotalRevenue, " +
+                "SELECT SUM(CASE WHEN Status<>'Cancelled' THEN 1 ELSE 0 END) AS TotalOrders, " +
+                "ISNULL(SUM(CASE WHEN Status<>'Cancelled' THEN TotalAmount ELSE 0 END),0) AS TotalRevenue, " +
                 "SUM(CASE WHEN Status='Served' THEN 1 ELSE 0 END) AS Served, " +
                 "SUM(CASE WHEN Status='Cancelled' THEN 1 ELSE 0 END) AS Cancelled, " +
                 "SUM(CASE WHEN Status IN ('Pending','Preparing','Ready') THEN 1 ELSE 0 END) AS Active " +
-                "FROM Orders WHERE CAST(CreatedAt AS DATE)=@d AND PaymentStatus='Paid'",
+                "FROM Orders WHERE CAST(CreatedAt AS DATE)=@d",
                 new SqlParameter("@d", date.Date));
 
         public static DataTable GetWeeklySales() =>
             GetDataTable(
                 "SELECT CAST(CreatedAt AS DATE) AS SaleDate, COUNT(*) AS Orders, ISNULL(SUM(TotalAmount),0) AS Revenue " +
-                "FROM Orders WHERE CreatedAt>=DATEADD(DAY,-6,CAST(GETDATE() AS DATE)) AND PaymentStatus='Paid' " +
+                "FROM Orders WHERE CreatedAt>=DATEADD(DAY,-6,CAST(GETDATE() AS DATE)) AND Status<>'Cancelled' " +
                 "GROUP BY CAST(CreatedAt AS DATE) ORDER BY SaleDate");
 
         public static DataTable GetMonthlySales() =>
             GetDataTable(
                 "SELECT CAST(CreatedAt AS DATE) AS SaleDate, COUNT(*) AS Orders, ISNULL(SUM(TotalAmount),0) AS Revenue " +
-                "FROM Orders WHERE CreatedAt>=DATEADD(DAY,-29,CAST(GETDATE() AS DATE)) AND PaymentStatus='Paid' " +
+                "FROM Orders WHERE CreatedAt>=DATEADD(DAY,-29,CAST(GETDATE() AS DATE)) AND Status<>'Cancelled' " +
                 "GROUP BY CAST(CreatedAt AS DATE) ORDER BY SaleDate");
 
         public static DataTable GetTopSellingItems(int topN = 10) =>
             GetDataTable(
                 "SELECT TOP(@n) oi.ItemName, SUM(oi.Quantity) AS TotalQty, SUM(oi.Subtotal) AS TotalRevenue " +
-                "FROM OrderItems oi JOIN Orders o ON oi.OrderID=o.OrderID WHERE o.PaymentStatus='Paid' " +
+                "FROM OrderItems oi JOIN Orders o ON oi.OrderID=o.OrderID WHERE o.Status<>'Cancelled' " +
                 "GROUP BY oi.ItemName ORDER BY TotalQty DESC",
                 new SqlParameter("@n", topN));
 
@@ -771,7 +772,7 @@ namespace Cafe101
             GetDataTable(
                 "SELECT TOP(@n) m.Name AS ItemName, ISNULL(SUM(oi.Quantity),0) AS TotalQty " +
                 "FROM MenuItems m LEFT JOIN OrderItems oi ON m.ItemID=oi.ItemID " +
-                "LEFT JOIN Orders o ON oi.OrderID=o.OrderID AND o.PaymentStatus='Paid' " +
+                "LEFT JOIN Orders o ON oi.OrderID=o.OrderID AND o.Status<>'Cancelled' " +
                 "WHERE m.IsAvailable=1 GROUP BY m.Name ORDER BY TotalQty ASC",
                 new SqlParameter("@n", topN));
 
@@ -784,26 +785,26 @@ namespace Cafe101
         public static DataTable GetRevenueByPaymentMethod(DateTime from, DateTime to) =>
             GetDataTable(
                 "SELECT PaymentMethod, COUNT(*) AS Orders, SUM(TotalAmount) AS Revenue " +
-                "FROM Orders WHERE CAST(CreatedAt AS DATE) BETWEEN @f AND @t AND PaymentStatus='Paid' " +
+                "FROM Orders WHERE CAST(CreatedAt AS DATE) BETWEEN @f AND @t AND Status<>'Cancelled' " +
                 "GROUP BY PaymentMethod",
                 new SqlParameter("@f", from.Date), new SqlParameter("@t", to.Date));
 
         // ── OWNER DASHBOARD QUERIES ───────────────────────────────
         public static decimal GetDailySalesTotal() =>
             Convert.ToDecimal(ExecuteScalar(
-                "SELECT ISNULL(SUM(TotalAmount),0) FROM Orders WHERE CAST(CreatedAt AS DATE)=CAST(GETDATE() AS DATE) AND PaymentStatus='Paid'") ?? 0);
+                "SELECT ISNULL(SUM(TotalAmount),0) FROM Orders WHERE CAST(CreatedAt AS DATE)=CAST(GETDATE() AS DATE) AND Status<>'Cancelled'") ?? 0);
 
         public static decimal GetWeeklySalesTotal() =>
             Convert.ToDecimal(ExecuteScalar(
-                "SELECT ISNULL(SUM(TotalAmount),0) FROM Orders WHERE CreatedAt>=DATEADD(DAY,-6,CAST(GETDATE() AS DATE)) AND PaymentStatus='Paid'") ?? 0);
+                "SELECT ISNULL(SUM(TotalAmount),0) FROM Orders WHERE CreatedAt>=DATEADD(DAY,-6,CAST(GETDATE() AS DATE)) AND Status<>'Cancelled'") ?? 0);
 
         public static decimal GetMonthlySalesTotal() =>
             Convert.ToDecimal(ExecuteScalar(
-                "SELECT ISNULL(SUM(TotalAmount),0) FROM Orders WHERE CreatedAt>=DATEADD(DAY,-29,CAST(GETDATE() AS DATE)) AND PaymentStatus='Paid'") ?? 0);
+                "SELECT ISNULL(SUM(TotalAmount),0) FROM Orders WHERE CreatedAt>=DATEADD(DAY,-29,CAST(GETDATE() AS DATE)) AND Status<>'Cancelled'") ?? 0);
 
         public static decimal GetAllTimeSalesTotal() =>
             Convert.ToDecimal(ExecuteScalar(
-                "SELECT ISNULL(SUM(TotalAmount),0) FROM Orders WHERE PaymentStatus='Paid'") ?? 0);
+                "SELECT ISNULL(SUM(TotalAmount),0) FROM Orders WHERE Status<>'Cancelled'") ?? 0);
 
         public static int GetNewCustomersThisWeek() =>
             Convert.ToInt32(ExecuteScalar(
@@ -820,7 +821,7 @@ namespace Cafe101
         {
             var r = ExecuteScalar(
                 "SELECT TOP 1 oi.ItemName FROM OrderItems oi JOIN Orders o ON oi.OrderID=o.OrderID " +
-                "WHERE o.PaymentStatus='Paid' GROUP BY oi.ItemName ORDER BY SUM(oi.Quantity) DESC");
+                "WHERE o.Status<>'Cancelled' GROUP BY oi.ItemName ORDER BY SUM(oi.Quantity) DESC");
             return r?.ToString() ?? "N/A";
         }
 
@@ -842,7 +843,7 @@ namespace Cafe101
 
         public static int GetTodaysCustomersServed() =>
             Convert.ToInt32(ExecuteScalar(
-                "SELECT COUNT(DISTINCT CustomerName) FROM Orders WHERE CAST(CreatedAt AS DATE)=CAST(GETDATE() AS DATE) AND PaymentStatus='Paid'") ?? 0);
+                "SELECT COUNT(DISTINCT CustomerName) FROM Orders WHERE CAST(CreatedAt AS DATE)=CAST(GETDATE() AS DATE) AND Status<>'Cancelled'") ?? 0);
 
         public static int GetTodaysPendingOrders() =>
             Convert.ToInt32(ExecuteScalar(
@@ -855,7 +856,7 @@ namespace Cafe101
                 "SELECT CAST(CreatedAt AS DATE) AS SaleDate, COUNT(*) AS Orders, " +
                 "ISNULL(SUM(TotalAmount),0) AS Revenue " +
                 "FROM Orders WHERE CAST(CreatedAt AS DATE) BETWEEN @from AND @to " +
-                "AND PaymentStatus='Paid' " +
+                "AND Status<>'Cancelled' " +
                 "GROUP BY CAST(CreatedAt AS DATE) ORDER BY SaleDate",
                 new SqlParameter("@from", from.Date),
                 new SqlParameter("@to", to.Date));
