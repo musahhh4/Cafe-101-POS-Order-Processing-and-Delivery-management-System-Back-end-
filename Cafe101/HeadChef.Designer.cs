@@ -12,14 +12,18 @@ namespace Cafe101
 
         private void InitializeComponent()
         {
-            this.components = new System.ComponentModel.Container();
             this.SuspendLayout();
-            this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 15F);
+            // 
+            // HeadChef
+            // 
+            this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 13F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-            this.ClientSize    = new System.Drawing.Size(1280, 768);
+            this.ClientSize = new System.Drawing.Size(1097, 649);
             this.Name = "HeadChef";
             this.Text = "Café 101 — Kitchen Display";
+            this.Load += new System.EventHandler(this.HeadChef_Load);
             this.ResumeLayout(false);
+
         }
     }
 }

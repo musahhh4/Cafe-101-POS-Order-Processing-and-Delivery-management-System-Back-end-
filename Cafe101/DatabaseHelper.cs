@@ -600,11 +600,36 @@ namespace Cafe101
             GetDataTable("SELECT ItemName, Quantity, UnitPrice, Subtotal FROM OrderItems WHERE OrderID=@id",
                 new SqlParameter("@id", orderId));
 
+        // Kitchen queue:
+        //   * every Pending / Preparing order (all types), AND
+        //   * campus-collection orders (the website saves "Collect on campus" as OrderType 'Takeaway';
+        //     'Collection' is accepted too) that are Ready / ReadyForCollection, so the chef can keep
+        //     moving them along until the customer has collected (Collected drops off the list).
+        // Delivery orders leave the list once the chef marks them Ready: from there the driver
+        // takes over on the website (Ready -> OutForDelivery -> Delivered).
         public static DataTable GetKitchenOrders() =>
             GetDataTable(
                 "SELECT o.OrderID, o.CustomerName AS Customer, o.OrderType AS Type, o.Status, " +
                 "ISNULL(o.Notes,'') AS Notes, DATEDIFF(MINUTE,o.CreatedAt,GETDATE()) AS MinutesAgo " +
-                "FROM Orders o WHERE o.Status IN ('Pending','Preparing') ORDER BY o.CreatedAt ASC");
+                "FROM Orders o WHERE o.Status IN ('Pending','Preparing') " +
+                "OR (o.OrderType IN ('Collection','Takeaway') AND o.Status IN ('Ready','ReadyForCollection')) " +
+                "ORDER BY o.CreatedAt ASC");
+
+        // Head chef status change with a server-side guard so the kitchen can never push an order
+        // into a step that belongs to someone else. Returns false if nothing was changed.
+        //   Delivery   : Preparing, Ready only (the driver does OutForDelivery / Delivered on the website)
+        //   Collection / Takeaway (collect on campus): Preparing, Ready, ReadyForCollection, Collected
+        //   Dine-In (unchanged): Preparing, Ready, Served
+        // Orders that are already finished, cancelled or out with a driver are never touched.
+        public static bool UpdateKitchenStatus(int orderId, string status) =>
+            ExecuteNonQuery(
+                "UPDATE Orders SET Status=@s, UpdatedAt=GETDATE() " +
+                "WHERE OrderID=@id " +
+                "AND Status NOT IN ('Cancelled','Served','Delivered','Collected','OutForDelivery') " +
+                "AND ( (OrderType='Delivery'   AND @s IN ('Preparing','Ready')) " +
+                "   OR (OrderType IN ('Collection','Takeaway') AND @s IN ('Preparing','Ready','ReadyForCollection','Collected')) " +
+                "   OR (OrderType NOT IN ('Delivery','Collection','Takeaway') AND @s IN ('Preparing','Ready','Served')) )",
+                new SqlParameter("@s", status), new SqlParameter("@id", orderId)) > 0;
 
         // ── SUPPLIERS ────────────────────────────────────────────
         public static DataTable GetSuppliers(string search = null)
