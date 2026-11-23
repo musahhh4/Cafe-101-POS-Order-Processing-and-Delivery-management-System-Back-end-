@@ -1452,7 +1452,7 @@ namespace Cafe101
         void LoadProducts()
         {
             _allProducts.Clear();
-            try { var dt = DatabaseHelper.GetMenuItems(); foreach (DataRow r in dt.Rows) _allProducts.Add(r); } catch { }
+            try { var dt = DatabaseHelper.GetMenuItemsForCashier(); foreach (DataRow r in dt.Rows) _allProducts.Add(r); } catch { }
             BuildCategoryButtons();
             RenderProducts(_menuSearch);
         }
@@ -2136,7 +2136,8 @@ namespace Cafe101
             string cat = row["Category"].ToString();
             decimal price = Convert.ToDecimal(row["Price"]);
             int stock = Convert.ToInt32(row["StockQty"]);
-            bool avail = stock > 0;
+            bool sellable = !row.Table.Columns.Contains("IsAvailable") || row["IsAvailable"] == DBNull.Value || Convert.ToBoolean(row["IsAvailable"]);
+            bool avail = sellable && stock > 0;
 
             // Category accent colour
             Color accent = cat == "Drinks" ? Color.FromArgb(52, 152, 219) :
@@ -2145,17 +2146,17 @@ namespace Cafe101
                            cat == "Lunch" ? Color.FromArgb(46, 204, 113) : Brown;
 
             // Load real photo once, cover-cropped to photo area dimensions
-            const int PHOTO_W = 190, PHOTO_H = 110;
+            const int PHOTO_W = 250, PHOTO_H = 188;   // 4:3, same shape as the website
             Image photo = null;
             if (!_imgCache.TryGetValue(name, out photo))
             {          // decode + resize each photo only once
-                try { photo = LoadEmbeddedImage(name, PHOTO_W, PHOTO_H); } catch { photo = null; }
+                try { photo = MenuPhotos.Load(name, PHOTO_W, PHOTO_H); } catch { photo = null; }
                 _imgCache[name] = photo;
             }
 
             var card = new BufferedPanel
             {
-                Size = new Size(190, 228),
+                Size = new Size(250, 306),
                 BackColor = avail ? Color.White : Color.FromArgb(245, 242, 240),
                 Margin = new Padding(7),
                 Cursor = avail ? Cursors.Hand : Cursors.Default
@@ -2173,12 +2174,6 @@ namespace Cafe101
                 {
                     // Draw the real cover-cropped photo — fills edge to edge, no padding
                     g.DrawImage(photo, photoRect);
-
-                    // Subtle dark vignette at bottom of photo for text contrast below
-                    using (var overlay = new LinearGradientBrush(
-                        new Point(0, PHOTO_H - 28), new Point(0, PHOTO_H),
-                        Color.Transparent, Color.FromArgb(70, 0, 0, 0)))
-                        g.FillRectangle(overlay, 0, PHOTO_H - 28, PHOTO_W, 28);
 
                     // If unavailable, apply grey tint over the real photo
                     if (!avail)
@@ -2232,9 +2227,9 @@ namespace Cafe101
             var lblName = new Label
             {
                 Text = name,
-                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
-                Location = new Point(8, PHOTO_H + 6),
-                Size = new Size(174, 38),
+                Font = new Font("Segoe UI", 11f, FontStyle.Bold),
+                Location = new Point(8, PHOTO_H + 8),
+                Size = new Size(234, 44),
                 TextAlign = ContentAlignment.TopCenter,
                 BackColor = Color.Transparent
             };
@@ -2244,9 +2239,9 @@ namespace Cafe101
             var lblPrice = new Label
             {
                 Text = $"R {price:N2}",
-                Font = new Font("Segoe UI", 12f, FontStyle.Bold),
-                Location = new Point(8, PHOTO_H + 48),
-                Size = new Size(174, 26),
+                Font = new Font("Segoe UI", 13f, FontStyle.Bold),
+                Location = new Point(8, PHOTO_H + 54),
+                Size = new Size(234, 28),
                 TextAlign = ContentAlignment.MiddleCenter,
                 BackColor = Color.Transparent
             };
@@ -2255,9 +2250,9 @@ namespace Cafe101
             // ── Stock badge ──────────────────────────────────────────────
             var lblStock = new Label
             {
-                Font = new Font("Segoe UI", 8.5f),
-                Location = new Point(8, PHOTO_H + 78),
-                Size = new Size(174, 20),
+                Font = new Font("Segoe UI", 9f),
+                Location = new Point(8, PHOTO_H + 86),
+                Size = new Size(234, 22),
                 TextAlign = ContentAlignment.MiddleCenter,
                 BackColor = Color.Transparent
             };
@@ -2274,7 +2269,7 @@ namespace Cafe101
                 int left = stock - inCart;
                 if (left == lastLeft) return;          // nothing changed for this card — skip the repaint
                 lastLeft = left;
-                avail = left > 0;
+                avail = sellable && left > 0;
 
                 card.Cursor = avail ? Cursors.Hand : Cursors.Default;
                 card.BackColor = avail ? Color.White : greyCard;
@@ -3130,3 +3125,169 @@ namespace Cafe101
     }
 
 } // end namespace Cafe101
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Menu photos: same pictures as the website (Resources folder next to the .exe),
+//  matched to the menu item by name, shown 4:3 with the WHOLE picture visible.
+// ─────────────────────────────────────────────────────────────────────────────
+namespace Cafe101
+{
+    using System.IO;
+    using System.Text;
+
+    internal static class MenuPhotos
+    {
+        static readonly string Root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Resources");
+        static readonly string[] Exts = { ".jpg", ".jpeg", ".png", ".webp" };
+        static Dictionary<string, string> _files;   // file name (no ext) -> full path
+
+        static readonly Dictionary<string, string> Aliases =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "still water","qiezla-water-500ml" },{ "still water 500ml","qiezla-water-500ml" },
+            { "water","qiezla-water-500ml" },{ "bottled water","qiezla-water-500ml" },
+            { "mineral water","qiezla-water-500ml" },{ "qiezla water","qiezla-water-500ml" },
+            { "cheesecake","caramel-cheesecake" },{ "cheese cake","caramel-cheesecake" },
+            { "caramel cheesecake","caramel-cheesecake" },
+            { "lemon tart","lemon-meringue-pie" },{ "lemon pie","lemon-meringue-pie" },
+            { "lemon meringue","lemon-meringue-pie" },
+            { "chocolate mousse","chocolate-oreo-mousse" },
+            { "brownie","chocolate-brownie" },{ "chocolate brownie","chocolate-brownie" },
+            { "ice cream","ice-cream-sundae" },{ "iced latte","iced-coffee" },
+            { "yoghurt and granola","yogurt-parfait" },{ "yogurt and granola","yogurt-parfait" },
+            { "yoghurt granola","yogurt-parfait" },{ "yogurt granola","yogurt-parfait" },
+            { "yoghurt with granola","yogurt-parfait" },{ "yogurt with granola","yogurt-parfait" },
+            { "granola and yoghurt","yogurt-parfait" },{ "granola and yogurt","yogurt-parfait" },
+            { "granola with yoghurt","yogurt-parfait" },{ "granola with yogurt","yogurt-parfait" },
+            { "yoghurt","yogurt-parfait" },{ "granola","yogurt-parfait" },
+            { "buttermilk pancakes","pancakes-with-berries" },{ "buttermilk pancake","pancakes-with-berries" },
+        };
+
+        static Dictionary<string, string> Files()
+        {
+            if (_files != null) return _files;
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (Directory.Exists(Root))
+                    foreach (string f in Directory.GetFiles(Root, "*", SearchOption.AllDirectories))
+                    {
+                        if (Array.IndexOf(Exts, Path.GetExtension(f).ToLowerInvariant()) < 0) continue;
+                        string key = Path.GetFileNameWithoutExtension(f);
+                        if (key.StartsWith("register_side", StringComparison.OrdinalIgnoreCase)) continue;   // login-screen picture, not a menu item
+                        if (!map.ContainsKey(key)) map[key] = f;
+                    }
+            }
+            catch { }
+            return _files = map;
+        }
+
+        // "Cheese & Tomato Omelette" -> "cheese-and-tomato-omelette"
+        static string Slug(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return "";
+            string t = name.ToLowerInvariant().Replace("&", " and ").Replace("'", "");
+            var sb = new StringBuilder(); bool dash = false;
+            foreach (char ch in t)
+            {
+                if (char.IsLetterOrDigit(ch)) { sb.Append(ch); dash = false; }
+                else if (!dash && sb.Length > 0) { sb.Append('-'); dash = true; }
+            }
+            return sb.ToString().Trim('-');
+        }
+
+        static HashSet<string> Words(string slug)
+        {
+            var set = new HashSet<string>();
+            foreach (string w0 in slug.Split(new[] { '-' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string w = w0;
+                if (w == "and" || w == "with" || w == "the" || w == "a" || w == "of") continue;
+                if (w == "yoghurt") w = "yogurt";
+                if (w == "lasagna") w = "lasagne";
+                if (w.Length > 3 && w.EndsWith("s") && !w.EndsWith("ss")) w = w.Substring(0, w.Length - 1);
+                set.Add(w);
+            }
+            return set;
+        }
+
+        static bool SameWord(string a, string b)
+        {
+            if (a == b) return true;
+            if (a.Length < 5 || b.Length < 5 || Math.Abs(a.Length - b.Length) > 1) return false;
+            int i = 0, j = 0, diff = 0;
+            while (i < a.Length && j < b.Length)
+            {
+                if (a[i] == b[j]) { i++; j++; continue; }
+                if (++diff > 1) return false;
+                if (a.Length > b.Length) i++; else if (b.Length > a.Length) j++; else { i++; j++; }
+            }
+            return diff + (a.Length - i) + (b.Length - j) <= 1;
+        }
+
+        static int Common(HashSet<string> x, HashSet<string> y)
+        {
+            int n = 0;
+            foreach (string a in x) foreach (string b in y) if (SameWord(a, b)) { n++; break; }
+            return n;
+        }
+
+        static string Find(string itemName)
+        {
+            var files = Files();
+            if (files.Count == 0 || string.IsNullOrWhiteSpace(itemName)) return null;
+
+            string alias;
+            if (Aliases.TryGetValue(itemName.Trim(), out alias) && files.ContainsKey(alias)) return files[alias];
+            if (Aliases.TryGetValue(Slug(itemName).Replace('-', ' '), out alias) && files.ContainsKey(alias)) return files[alias];
+
+            string slug = Slug(itemName);
+            if (files.ContainsKey(slug)) return files[slug];
+
+            // fuzzy: the photo sharing the most words with the item name
+            var itemWords = Words(slug);
+            if (itemWords.Count == 0) return null;
+            string best = null; double bestScore = 0; bool tie = false;
+            foreach (var kv in files)
+            {
+                if (kv.Key.Equals("placeholder", StringComparison.OrdinalIgnoreCase)) continue;
+                var fw = Words(Slug(kv.Key));
+                if (fw.Count == 0) continue;
+                int common = Common(itemWords, fw);
+                if (common == 0 || common < Math.Min(itemWords.Count, fw.Count)) continue;
+                double score = common * 10.0 / (itemWords.Count + fw.Count - common) + (fw.Count > itemWords.Count ? 0 : 0.5);
+                if (score > bestScore) { best = kv.Value; bestScore = score; tie = false; }
+                else if (Math.Abs(score - bestScore) < 0.0001) tie = true;
+            }
+            if (itemWords.Count == 1 && tie) return null;
+            return best;
+        }
+
+        /// <summary>The item's photo fitted INSIDE a w x h box (nothing cropped), on a dark backdrop like the website. Null if no photo.</summary>
+        public static Image Load(string itemName, int w, int h)
+        {
+            string path = Find(itemName);
+            if (path == null) return null;
+            try
+            {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var src = Image.FromStream(fs, false, true))
+                {
+                    int sw = src.Width, sh = src.Height;
+                    if (sw == 0 || sh == 0) return null;
+                    double scale = Math.Min((double)w / sw, (double)h / sh);
+                    int dw = (int)Math.Round(sw * scale), dh = (int)Math.Round(sh * scale);
+                    var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.Clear(Color.FromArgb(24, 17, 13));
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawImage(src, new Rectangle((w - dw) / 2, (h - dh) / 2, dw, dh));
+                    }
+                    return bmp;
+                }
+            }
+            catch { return null; }
+        }
+    }
+}

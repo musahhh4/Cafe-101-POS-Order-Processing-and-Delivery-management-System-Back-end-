@@ -429,6 +429,12 @@ namespace Cafe101
             return categoryId.HasValue ? GetDataTable(sql, new SqlParameter("@cid", categoryId.Value)) : GetDataTable(sql);
         }
 
+        // Same list the website shows: every item, including unavailable ones (the cashier greys those out)
+        public static DataTable GetMenuItemsForCashier() =>
+            GetDataTable("SELECT m.ItemID, m.CategoryID, c.Name AS Category, m.Name, m.Description, " +
+                         "m.Price, m.StockQty, m.MinStockQty, m.IsAvailable FROM MenuItems m " +
+                         "JOIN Categories c ON m.CategoryID=c.CategoryID ORDER BY c.Name, m.Name");
+
         public static DataTable GetCategories() =>
             GetDataTable("SELECT CategoryID, Name FROM Categories WHERE IsActive=1 ORDER BY Name");
 
